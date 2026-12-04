@@ -1,0 +1,66 @@
+{
+  "name": "canteen-manager",
+  "productName": "Canteen Manager",
+  "version": "1.0.0",
+  "description": "Desktop inventory and point-of-sale software for a canteen: menu, recipes, stock, purchases, sales, expenses and reports.",
+  "author": "Muhammad Shafay Mirza",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "postinstall": "node node_modules/electron/install.js && electron-builder install-app-deps",
+    "dev": "electron-vite dev",
+    "demo": "node scripts/run-demo.cjs",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "selftest": "vite build --config scripts/vite.selftest.config.mts --logLevel warn && node scripts/run-selftest.cjs",
+    "dist": "electron-vite build && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.canteenmanager.desktop",
+    "productName": "Canteen Manager",
+    "copyright": "Copyright © 2026 Muhammad Shafay Mirza",
+    "directories": { "output": "release" },
+    "files": ["out/**/*", "!out/selftest/**", "package.json"],
+    "asarUnpack": ["node_modules/better-sqlite3/**/*"],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Canteen Manager"
+    },
+    "artifactName": "Canteen-Manager-Setup-${version}.${ext}",
+    "publish": null
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.3.4",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "lucide-react": "^1.75.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true,
+    "electron-winstaller@5.4.0": true
+  }
+}

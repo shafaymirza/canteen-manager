@@ -1,0 +1,9 @@
+node_modules/
+out/
+release/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.tsbuildinfo
+.env*
