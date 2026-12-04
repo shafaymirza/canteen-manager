@@ -1,0 +1,62 @@
+# Canteen Manager
+
+Desktop inventory and point-of-sale software for a canteen. It runs on one Windows laptop and keeps
+all data in one local file, with no internet or cloud. Designed and developed by Muhammad Shafay Mirza (0310-0780886).
+
+See [DESIGN.md](DESIGN.md) for the full design.
+
+## What it does
+
+| Area | Features |
+|---|---|
+| **Counter (POS)** | Tap-to-sell item tiles by category, search or short code (F2), quantity +/−, price change and discount (if allowed), Cash / Card / Credit (khata), change calculation, 80 mm / 58 mm / A4 receipts, F9 save, F10 save & print |
+| **Menu & recipes** | Ready items (cold drinks, chips), dishes made from recipes (tea, samosa, biryani), ingredients. Cost per serving and margin shown live. Bulk price change by % or rupees |
+| **Stock** | Live stock from every movement, low-stock alerts, full history per item, moving-average cost |
+| **Purchases** | Stock-in from suppliers or the market, pays now or on credit; last cost filled in automatically |
+| **Wastage & counts** | Spoiled, damaged, expired, staff meal, kitchen use; physical stock count posts the differences; opening stock |
+| **Money** | Expenses by category, customer khata with credit limits and statements, supplier balances and statements, payments |
+| **Reports** | Daily sales, sales by item / category / payment / cashier, profit & loss, stock valuation, reorder list, ingredient usage, wastage, purchases, expenses, balances. Print, PDF, Excel (CSV) |
+| **Control** | Users and editable roles/permissions, audit log, idle sign-out, settings, daily automatic backups with restore |
+
+Everything is editable from the app: items, prices, recipes, categories, units, suppliers, customers,
+users, roles and settings. Mistakes are fixed by editing, or by voiding with a reason. Nothing is silently deleted.
+
+## For the developer
+
+Requires Node.js 22+ on Windows.
+
+```powershell
+npm install          # also builds the SQLite driver for Electron
+npm run dev          # run with live reload
+npm run demo         # run with sample data (separate demo database)
+npm run typecheck    # strict TypeScript, both sides
+npm run selftest     # 91 back-end checks against a throwaway database
+npm run dist         # Windows installer → release\Canteen-Manager-Setup-1.0.0.exe
+```
+
+Screenshot tour of the demo (opens every page, rings up a sale, saves PNGs and an error log):
+
+```powershell
+$env:CANTEEN_DEMO=1; $env:CANTEEN_E2E="$PWD\out\tour"; npx electron .
+```
+
+### Where data lives
+
+| | Path |
+|---|---|
+| Real data | `%APPDATA%\Canteen Manager\data\canteen.db` |
+| Daily backups | `Documents\Canteen Manager Backups` (changeable in the app) |
+| Demo data | `%APPDATA%\Canteen Manager Demo` |
+
+### Code layout
+
+```
+src/shared      types, permissions, settings, formatting (used by both sides)
+src/main        Electron main process: database, services (all business rules), printing, backups
+src/preload     the one bridge the screen may call
+src/renderer    React screens (Tailwind CSS)
+scripts         self-test, demo runner, icon generator
+```
+
+Money is stored in paisa and quantities in thousandths of a unit (integers, so there are no rounding errors).
+The screen never touches the database. Every call is permission-checked in the main process.

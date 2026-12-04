@@ -8,6 +8,7 @@ import { DEMO_VERSION, seedDemo } from './demo'
 import { registerIpc } from './ipc'
 import { IS_DEMO } from './mode'
 import { logout, seedDefaults } from './services/admin'
+import { runE2E } from './e2e'
 
 // The demo keeps everything in its own folder, apart from the real data.
 if (IS_DEMO) app.setPath('userData', join(app.getPath('appData'), 'Canteen Manager Demo'))
@@ -44,6 +45,8 @@ if (!app.requestSingleInstanceLock()) {
     win.webContents.on('will-navigate', (e, url) => {
       if (url.split('#')[0] !== appUrl.split('#')[0] && !(devUrl && url.startsWith(devUrl))) e.preventDefault()
     })
+    const e2e = IS_DEMO ? process.env['CANTEEN_E2E'] : undefined
+    if (e2e) runE2E(win, e2e)
     void win.loadURL(appUrl)
   }
 

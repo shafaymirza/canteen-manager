@@ -6,10 +6,10 @@ import { saveItem } from './services/catalog'
 import { setCurrentUser } from './services/core'
 import { savePurchase, saveSale } from './services/documents'
 import { saveCustomer, saveExpense, savePayment, saveSupplier } from './services/parties'
-import { saveAdjustment } from './services/stock'
+import { saveAdjustment, stockOf } from './services/stock'
 
 /** Bump when the sample data changes, so existing demos start over with the new data. */
-export const DEMO_VERSION = '1'
+export const DEMO_VERSION = '3'
 export const DEMO_LOGINS = [{ username: 'owner', password: 'owner123', role: 'Owner' }, { username: 'cashier', password: 'cashier123', role: 'Cashier' }]
 
 const Q = (n: number) => Math.round(n * QTY_SCALE)
@@ -83,22 +83,32 @@ export function seedDemo(): void {
   const rnd = (n: number) => { seed = (seed * 9301 + 49297) % 233280; return Math.floor((seed / 233280) * n) }
   const menu = [[dTea, 60, 30], [samosa, 50, 20], [fries, 150, 6], [biryani, 250, 8], [sandwich, 120, 6], [paratha, 40, 10], [cola, 100, 10], [water, 60, 8], [juice, 50, 6], [chips, 50, 10], [biscuit, 40, 6], [choc, 120, 3]] as const
 
+  // What the canteen buys, from whom, at what cost, and how much it likes to hold (a few days' worth).
+  const STOCK_PLAN: [item: number, supplier: number, cost: number, target: number, whole: boolean][] = [
+    [milk, s1, 200, 60, false], [egg, s1, 330, 8, false],
+    [flour, s2, 120, 30, false], [potato, s2, 70, 40, false], [rice, s2, 330, 20, false], [chicken, s2, 560, 12, false], [bread, s2, 150, 15, false],
+    [oil, s2, 520, 15, false], [sugar, s2, 150, 10, false], [tea, s2, 1800, 2, false], [spices, s2, 1200, 2, false], [cups, s2, 2, 600, true],
+    [cola, s3, 78, 120, true], [water, s3, 40, 96, true], [juice, s3, 38, 72, true], [chips, s3, 38, 96, true], [biscuit, s3, 30, 72, true], [choc, s3, 90, 36, true]
+  ]
+  let billNo = 100
+
   for (let d = 0; d <= 20; d++) {
     const day = addDays(start, d)
-    if (d % 3 === 0) {
-      savePurchase(me, { date: day, supplierId: s1, billNo: `FD-${100 + d}`, paid: d % 6 === 0 ? RS(4000) : 0, note: '',
-        lines: [{ itemId: milk, qty: Q(40), unitCost: RS(200) }, { itemId: egg, qty: Q(5), unitCost: RS(330) }] })
-      savePurchase(me, { date: day, supplierId: s2, billNo: '', paid: RS(3000), note: '',
-        lines: [{ itemId: flour, qty: Q(20), unitCost: RS(120 + (d % 2) * 5) }, { itemId: potato, qty: Q(25), unitCost: RS(70) }, { itemId: rice, qty: Q(10), unitCost: RS(330) },
-          { itemId: chicken, qty: Q(6), unitCost: RS(560) }, { itemId: bread, qty: Q(10), unitCost: RS(150) }, { itemId: oil, qty: Q(5), unitCost: RS(520) }] })
-    }
-    if (d % 5 === 0) {
-      savePurchase(me, { date: day, supplierId: s3, billNo: `BV-${d}`, paid: RS(2000), note: '',
-        lines: [{ itemId: cola, qty: Q(48), unitCost: RS(78) }, { itemId: water, qty: Q(48), unitCost: RS(40) }, { itemId: juice, qty: Q(24), unitCost: RS(38) },
-          { itemId: chips, qty: Q(40), unitCost: RS(38) }, { itemId: biscuit, qty: Q(30), unitCost: RS(30) }] })
+    // Every other morning, top up whatever is running low, one bill per supplier.
+    if (d % 2 === 0) {
+      for (const supplier of [s1, s2, s3]) {
+        const lines = STOCK_PLAN.filter(([id, sup, , target]) => sup === supplier && stockOf(id) < Q(target * 0.6))
+          .map(([id, , cost, target, whole]) => {
+            const need = Q(target) - Math.max(0, stockOf(id))
+            return { itemId: id, qty: whole ? Math.ceil(need / QTY_SCALE) * QTY_SCALE : need, unitCost: RS(cost * (1 + (d % 4) * 0.01)) }
+          })
+        if (!lines.length) continue
+        const total = lines.reduce((s, l) => s + Math.round((l.qty * l.unitCost) / QTY_SCALE), 0)
+        savePurchase(me, { date: day, supplierId: supplier, billNo: `B-${billNo++}`, paid: supplier === s2 ? total : Math.round(total * 0.6 / 100) * 100, note: '', lines })
+      }
     }
     // Sales through the day
-    const bills = 25 + rnd(20)
+    const bills = 70 + rnd(30)
     for (let b = 0; b < bills; b++) {
       const lines = new Map<number, { itemId: number; qty: number; price: number }>()
       const n = 1 + rnd(3)
@@ -117,7 +127,7 @@ export function seedDemo(): void {
     if (d % 7 === 1) saveExpense(me, { date: day, categoryId: expCat('Gas'), amount: RS(2500), paidTo: 'Gas cylinder', method: 'cash', note: '' })
     if (d % 10 === 4) savePayment(me, { date: day, partyType: 'supplier', partyId: s1, amount: RS(10000), method: 'cash', note: '' })
   }
-  saveExpense(me, { date: addDays(today, -15), categoryId: expCat('Rent'), amount: RS(25000), paidTo: 'Landlord', method: 'bank', note: 'Monthly rent' })
+  saveExpense(me, { date: addDays(today, -15), categoryId: expCat('Rent'), amount: RS(18000), paidTo: 'Landlord', method: 'bank', note: 'Monthly rent' })
   saveExpense(me, { date: addDays(today, -10), categoryId: expCat('Electricity'), amount: RS(8400), paidTo: 'Electric company', method: 'cash', note: '' })
   saveExpense(me, { date: addDays(today, -5), categoryId: expCat('Salaries & wages'), amount: RS(30000), paidTo: 'Kitchen staff', method: 'cash', note: '' })
   savePayment(me, { date: addDays(today, -3), partyType: 'customer', partyId: c1, amount: RS(500), method: 'cash', note: 'Part payment' })

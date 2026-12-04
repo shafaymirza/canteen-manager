@@ -1,0 +1,1 @@
+export { OpeningStockPage } from './AdjustmentsPage'
