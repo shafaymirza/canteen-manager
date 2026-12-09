@@ -1,7 +1,7 @@
 {
   "name": "canteen-manager",
   "productName": "Canteen Manager",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Desktop inventory and point-of-sale software for a canteen: menu, recipes, stock, purchases, sales, expenses and reports.",
   "author": "Muhammad Shafay Mirza",
   "private": true,
@@ -30,6 +30,12 @@
     ],
     "asarUnpack": [
       "node_modules/better-sqlite3/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build/practice.ico",
+        "to": "practice.ico"
+      }
     ],
     "win": {
       "target": [

@@ -33,7 +33,7 @@ npm run dev          # run with live reload
 npm run demo         # run with sample data (separate demo database)
 npm run typecheck    # strict TypeScript, both sides
 npm run selftest     # back-end checks against a throwaway database
-npm run dist         # Windows installer → release\Canteen-Manager-Setup-1.2.0.exe
+npm run dist         # Windows installer → release\Canteen-Manager-Setup-1.2.1.exe
 ```
 
 Screen test on a fresh demo (opens every page, makes sales, purchases and payments, checks the results, saves PNGs and log.txt):

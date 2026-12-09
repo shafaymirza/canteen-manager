@@ -7,7 +7,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const dir = path.join(__dirname, '..', 'build')
-const svg = fs.readFileSync(path.join(dir, 'icon.svg'), 'utf8')
+const source = fs.readFileSync(path.join(dir, 'icon.svg'), 'utf8')
+// --practice: the yellow icon of the practice mode (practice.ico only).
+const practice = process.argv.includes('--practice')
+const svg = practice ? source.replace('#f97316', '#fde047').replace('#c2410c', '#facc15').replace('stroke="#fff"', 'stroke="#1c1917"') : source
 const SIZES = [16, 24, 32, 48, 64, 128, 256]
 
 async function render(size) {
@@ -22,7 +25,7 @@ async function render(size) {
 
 app.whenReady().then(async () => {
   const big = await render(512)
-  fs.writeFileSync(path.join(dir, 'icon.png'), big)
+  if (!practice) fs.writeFileSync(path.join(dir, 'icon.png'), big)
   const img = nativeImage.createFromBuffer(big)
   const pngs = SIZES.map((s) => img.resize({ width: s, height: s, quality: 'best' }).toPNG())
   const header = Buffer.alloc(6 + 16 * pngs.length)
@@ -35,7 +38,7 @@ app.whenReady().then(async () => {
     header.writeUInt32LE(p.length, e + 8); header.writeUInt32LE(offset, e + 12)
     offset += p.length
   })
-  fs.writeFileSync(path.join(dir, 'icon.ico'), Buffer.concat([header, ...pngs]))
-  console.log('icon.png and icon.ico written')
+  fs.writeFileSync(path.join(dir, practice ? 'practice.ico' : 'icon.ico'), Buffer.concat([header, ...pngs]))
+  console.log(practice ? 'practice.ico written' : 'icon.png and icon.ico written')
   app.quit()
 })
