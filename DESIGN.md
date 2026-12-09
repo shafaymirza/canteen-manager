@@ -51,8 +51,8 @@ Every product is an **item** with a *kind*:
 1. **Dashboard** — today's sales, profit, number of bills, cash in hand, low-stock list, top sellers,
    last 7 days chart.
 2. **New Sale (POS)** — category tabs + item tiles (tap to add), search, cart with +/−, qty, price
-   override (if allowed), discount, payment: Cash / Credit (customer khata) / Card-Online.
-   Shows change to return. Save & print receipt (80 mm thermal or A4). Keyboard friendly.
+   override (if allowed), discount, payment: Cash / Bank (which one) / Cash + Bank / Khata.
+   Shows change to return. Save without printing, or save & print (80 mm / 58 mm thermal or A4). Keyboard friendly.
 3. **Sales history** — list by date, open a bill, reprint, edit, void with reason.
 
 **Stock**
@@ -65,7 +65,9 @@ Every product is an **item** with a *kind*:
 
 **Money**
 8. **Expenses** — rent, electricity, gas, salaries, repairs… (categories editable).
-9. **Payments** — receive from customers (khata), pay suppliers.
+8b. **Cash & banks** — the cash drawer and each bank: balance, statement, transfers. A balance is the opening
+   balance plus every non-voided `account_entries` row; documents hold one entry per account they were paid with.
+9. **Payment history** — receive from customers (khata), pay suppliers.
 10. **Customers (khata)** — students/staff on credit: balance, statement, credit limit.
 11. **Suppliers** — balance, statement.
 12. **Reports** — Sales summary (daily), sales by item, sales by category, profit & loss, stock valuation,

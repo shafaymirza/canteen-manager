@@ -114,10 +114,10 @@ export interface ItemInput {
 // ---------------------------------------------------------------- parties
 
 export interface Supplier { id: number; name: string; phone: string; address: string; openingBalance: number; notes: string; isActive: boolean; balance: number }
-export type SupplierInput = Omit<Supplier, 'id' | 'balance'> & { id?: number }
+export type SupplierInput = Omit<Supplier, 'id' | 'balance'> & { id?: number; allowDuplicate?: boolean }
 
 export interface Customer { id: number; name: string; phone: string; type: string; creditLimit: number; openingBalance: number; notes: string; isActive: boolean; balance: number }
-export type CustomerInput = Omit<Customer, 'id' | 'balance'> & { id?: number }
+export type CustomerInput = Omit<Customer, 'id' | 'balance'> & { id?: number; allowDuplicate?: boolean }
 
 export interface StatementRow { date: string; at: string; type: string; ref: string; debit: number; credit: number; balance: number; note: string }
 export interface Statement { name: string; opening: number; rows: StatementRow[]; closing: number }
@@ -127,28 +127,51 @@ export interface Statement { name: string; opening: number; rows: StatementRow[]
 export interface PurchaseLine { itemId: number; itemName: string; unitShort: string; qty: number; unitCost: number; amount: number }
 export interface Purchase {
   id: number; no: number; date: string; supplierId: number | null; supplierName: string | null
-  billNo: string; total: number; paid: number; note: string
+  billNo: string; total: number; paid: number; payments: PaymentPartView[]; note: string
   voidedAt: string | null; voidReason: string | null; createdBy: string | null; createdAt: string
   lines: PurchaseLine[]
 }
 export interface PurchaseInput {
-  id?: number; date: string; supplierId: number | null; billNo: string; paid: number; note: string
+  id?: number; date: string; supplierId: number | null; billNo: string; payments: PaymentPart[]; note: string; allowDuplicate?: boolean
   lines: { itemId: number; qty: number; unitCost: number }[]
 }
 
-export type PaymentMethod = 'cash' | 'card' | 'credit'
-export const PAYMENT_METHODS: { value: PaymentMethod; label: string }[] = [
-  { value: 'cash', label: 'Cash' },
-  { value: 'card', label: 'Card / online' },
-  { value: 'credit', label: 'Credit (khata)' }
-]
+// ---------------------------------------------------------------- cash & bank accounts
+
+/** Where money is kept: the cash drawer (exactly one) and any number of banks / wallets. */
+export type AccountKind = 'cash' | 'bank'
+export interface AccountOption { id: number; name: string; kind: AccountKind; isActive: boolean }
+export interface Account extends AccountOption { accountNo: string; openingBalance: number; balance: number; inToday: number; outToday: number }
+export interface AccountInput { id?: number; name: string; accountNo: string; openingBalance: number; isActive: boolean }
+
+/** One part of a payment: so much into / out of this account. A bill paid half in cash, half by bank has two. */
+export interface PaymentPart { accountId: number; amount: number }
+export interface PaymentPartView extends PaymentPart { accountName: string; kind: AccountKind }
+
+/** Money moved between accounts, or put in / taken out by the owner (one side empty). */
+export interface Transfer {
+  id: number; date: string; fromId: number | null; fromName: string | null; toId: number | null; toName: string | null
+  amount: number; note: string; voidedAt: string | null; voidReason: string | null; createdBy: string | null
+}
+export interface TransferInput { id?: number; date: string; fromId: number | null; toId: number | null; amount: number; note: string; allowDuplicate?: boolean }
+
+export interface AccountStatementRow { id: number; date: string; what: string; ref: string; moneyIn: number; moneyOut: number; balance: number }
+export interface AccountStatement { name: string; opening: number; rows: AccountStatementRow[]; closing: number }
+
+/** "Cash" for one account; "Cash Rs 500 + HBL Rs 300" when split. `due` is what went on the khata. */
+export function paymentLabel(parts: PaymentPartView[], due: number, fmt: (paisa: number) => string): string {
+  const all = [...parts.map((p) => ({ name: p.accountName, amount: p.amount })), ...(due > 0 ? [{ name: 'Khata', amount: due }] : [])]
+  return all.length === 1 ? all[0].name : all.map((x) => `${x.name} ${fmt(x.amount)}`).join(' + ')
+}
+
+// ---------------------------------------------------------------- sales
 
 export interface SaleLine { itemId: number; name: string; unitShort: string; qty: number; price: number; amount: number; cost: number }
 export interface Sale {
   id: number; no: number; date: string; at: string
   customerId: number | null; customerName: string | null
   subtotal: number; discount: number; tax: number; total: number
-  paymentMethod: PaymentMethod; paid: number; received: number; change: number
+  payments: PaymentPartView[]; paid: number; received: number; change: number
   note: string; cost: number
   voidedAt: string | null; voidReason: string | null; createdBy: string | null
   lines: SaleLine[]
@@ -157,9 +180,8 @@ export interface SaleInput {
   id?: number; date?: string
   customerId: number | null
   discount: number
-  paymentMethod: PaymentMethod
-  /** For credit: what was paid now (rest goes on the khata). Ignored otherwise (paid = total). */
-  paid?: number
+  /** What was paid now and into which account. Anything short of the total goes on the customer's khata. */
+  payments: PaymentPart[]
   /** Cash handed over, for the change shown on the receipt. */
   received?: number
   note?: string
@@ -167,7 +189,7 @@ export interface SaleInput {
 }
 export interface SaleListRow {
   id: number; no: number; date: string; at: string; customerName: string | null; itemCount: number
-  total: number; paymentMethod: PaymentMethod; paid: number; voidedAt: string | null; createdBy: string | null
+  total: number; payments: PaymentPartView[]; paid: number; voidedAt: string | null; createdBy: string | null
 }
 
 export type AdjustmentReason = 'opening' | 'wastage' | 'damage' | 'expired' | 'staff_meal' | 'kitchen_use' | 'gift' | 'count' | 'found' | 'other'
@@ -190,23 +212,23 @@ export interface Adjustment {
   qty: number; unitCost: number | null; value: number; reason: AdjustmentReason; note: string
   voidedAt: string | null; voidReason: string | null; createdBy: string | null; createdAt: string
 }
-export interface AdjustmentInput { id?: number; date: string; itemId: number; qty: number; reason: AdjustmentReason; note: string; unitCost?: number | null }
+export interface AdjustmentInput { id?: number; date: string; itemId: number; qty: number; reason: AdjustmentReason; note: string; unitCost?: number | null; allowDuplicate?: boolean }
 export interface StockCountInput { date: string; note: string; counts: { itemId: number; counted: number }[] }
 
 export interface Expense {
   id: number; date: string; categoryId: number; categoryName: string; amount: number
-  paidTo: string; method: 'cash' | 'bank'; note: string
+  paidTo: string; payments: PaymentPartView[]; note: string
   voidedAt: string | null; voidReason: string | null; createdBy: string | null
 }
-export type ExpenseInput = { id?: number; date: string; categoryId: number; amount: number; paidTo: string; method: 'cash' | 'bank'; note: string }
+export type ExpenseInput = { id?: number; date: string; categoryId: number; amount: number; paidTo: string; payments: PaymentPart[]; note: string; allowDuplicate?: boolean }
 
 export type PartyType = 'customer' | 'supplier'
 export interface Payment {
   id: number; date: string; partyType: PartyType; partyId: number; partyName: string
-  amount: number; method: 'cash' | 'bank'; note: string
+  amount: number; payments: PaymentPartView[]; note: string
   voidedAt: string | null; voidReason: string | null; createdBy: string | null
 }
-export type PaymentInput = { id?: number; date: string; partyType: PartyType; partyId: number; amount: number; method: 'cash' | 'bank'; note: string }
+export type PaymentInput = { id?: number; date: string; partyType: PartyType; partyId: number; amount: number; payments: PaymentPart[]; note: string; allowDuplicate?: boolean }
 
 // ---------------------------------------------------------------- stock & reports
 
@@ -222,8 +244,12 @@ export interface DashboardData {
   salesToday: number
   billsToday: number
   profitToday: number
+  cashBalance: number
   cashInToday: number
   cashOutToday: number
+  bankBalance: number
+  bankInToday: number
+  bankOutToday: number
   expensesToday: number
   salesMonth: number
   profitMonth: number
@@ -247,14 +273,17 @@ export interface ReportResult {
 export type ReportId =
   | 'daily_sales' | 'sales_by_item' | 'sales_by_category' | 'sales_by_payment' | 'sales_by_user'
   | 'profit_loss' | 'stock_valuation' | 'reorder' | 'purchases' | 'purchases_by_supplier'
+  | 'accounts_summary' | 'account_book'
   | 'item_usage' | 'adjustments' | 'expenses_by_category' | 'expenses' | 'customer_balances' | 'supplier_balances'
-export const REPORTS: { id: ReportId; label: string; group: 'Sales' | 'Profit' | 'Stock' | 'Purchases' | 'Expenses' | 'Balances'; dated: boolean }[] = [
+export const REPORTS: { id: ReportId; label: string; group: 'Sales' | 'Profit' | 'Cash & banks' | 'Stock' | 'Purchases' | 'Expenses' | 'Balances'; dated: boolean }[] = [
   { id: 'daily_sales', label: 'Daily sales summary', group: 'Sales', dated: true },
   { id: 'sales_by_item', label: 'Sales by item', group: 'Sales', dated: true },
   { id: 'sales_by_category', label: 'Sales by category', group: 'Sales', dated: true },
-  { id: 'sales_by_payment', label: 'Sales by payment type', group: 'Sales', dated: true },
+  { id: 'sales_by_payment', label: 'Sales by cash / bank / khata', group: 'Sales', dated: true },
   { id: 'sales_by_user', label: 'Sales by cashier', group: 'Sales', dated: true },
   { id: 'profit_loss', label: 'Profit & loss', group: 'Profit', dated: true },
+  { id: 'accounts_summary', label: 'Cash & bank summary', group: 'Cash & banks', dated: true },
+  { id: 'account_book', label: 'Cash & bank book', group: 'Cash & banks', dated: true },
   { id: 'stock_valuation', label: 'Stock valuation', group: 'Stock', dated: false },
   { id: 'reorder', label: 'Low stock / reorder list', group: 'Stock', dated: false },
   { id: 'item_usage', label: 'Ingredient usage', group: 'Stock', dated: true },
@@ -323,6 +352,16 @@ export interface ApiMap {
   'sales.save': M<SaleInput, Sale>
   'sales.void': M<{ id: number; reason: string }, void>
   'sales.print': M<{ id: number }, void>
+  'printers.list': M<void, { name: string; label: string }[]>
+  'printers.test': M<void, void>
+
+  'accounts.options': M<void, AccountOption[]>
+  'accounts.list': M<void, Account[]>
+  'accounts.save': M<AccountInput, Account>
+  'accounts.statement': M<{ id: number } & DateRange, AccountStatement>
+  'transfers.list': M<DateRange, Transfer[]>
+  'transfers.save': M<TransferInput, Transfer>
+  'transfers.void': M<{ id: number; reason: string }, void>
 
   'stock.levels': M<{ includeInactive?: boolean } | void, StockRow[]>
   'stock.movements': M<{ itemId: number } & DateRange, Movement[]>
@@ -354,4 +393,4 @@ export interface ApiMap {
 export type ApiMethod = keyof ApiMap
 export type ApiArgs<K extends ApiMethod> = ApiMap[K]['args']
 export type ApiResult<K extends ApiMethod> = ApiMap[K]['result']
-export type ApiResponse<T> = { ok: true; data: T } | { ok: false; error: string }
+export type ApiResponse<T> = { ok: true; data: T } | { ok: false; error: string; code?: 'duplicate' }

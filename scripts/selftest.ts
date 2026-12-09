@@ -2,14 +2,17 @@
  * Back-end self-test: runs the real services against throwaway databases.
  *   npm run selftest
  */
+import Database from 'better-sqlite3'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REPORTS } from '../src/shared/api'
 import { localDate } from '../src/shared/dates'
 import { closeDatabase, getDb, openDatabase } from '../src/main/db/database'
+import { runMigrations } from '../src/main/db/schema'
 import { listRoles, login, logout, needsSetup, saveRole, saveUser, seedDefaults, setupOwner, updateSettings } from '../src/main/services/admin'
-import { bulkPrice, getItem, saveItem } from '../src/main/services/catalog'
+import { accountOptions, accountStatement, listAccounts, saveAccount, saveTransfer, voidTransfer } from '../src/main/services/accounts'
+import { bulkPrice, getItem, saveItem, saveUnit } from '../src/main/services/catalog'
 import { requirePermission, setCurrentUser } from '../src/main/services/core'
 import { getSale, savePurchase, saveSale, voidPurchase, voidSale } from '../src/main/services/documents'
 import { customerStatement, listCustomers, listSuppliers, saveCustomer, savePayment, saveSupplier, supplierStatement, voidPayment, saveExpense } from '../src/main/services/parties'
@@ -55,6 +58,18 @@ try {
   const today = localDate()
   const Q = (n: number) => Math.round(n * 1000)
 
+  // ------------------------------------------------------------ cash & banks
+  check('a new database has just the cash account', accountOptions().length === 1 && accountOptions()[0].kind === 'cash')
+  const cash = accountOptions()[0].id
+  const bank = saveAccount(me, { name: 'Meezan Bank', accountNo: 'PK-001', openingBalance: 500000, isActive: true }).id
+  const bank2 = saveAccount(me, { name: 'HBL', accountNo: '', openingBalance: 0, isActive: true }).id
+  throws('duplicate bank name', () => saveAccount(me, { name: ' meezan  bank ', accountNo: '', openingBalance: 0, isActive: true }), /already exists/)
+  throws('duplicate account number', () => saveAccount(me, { name: 'Other', accountNo: 'pk001', openingBalance: 0, isActive: true }), /account number/)
+  throws('cash account cannot be closed', () => saveAccount(me, { id: cash, name: 'Cash', accountNo: '', openingBalance: 0, isActive: false }), /cannot be closed/)
+  const C = (amount: number) => [{ accountId: cash, amount }]
+  const B = (amount: number) => [{ accountId: bank, amount }]
+  const bal = (id: number) => listAccounts().find((a) => a.id === id)!.balance
+
   // ------------------------------------------------------------ items
   const milk = saveItem(me, { name: 'Milk', kind: 'ingredient', categoryId: null, unitId: unit('L'), salePrice: 0, reorderLevel: Q(5), isActive: true, showOnCounter: false }).id
   const sugar = saveItem(me, { name: 'Sugar', kind: 'ingredient', categoryId: null, unitId: unit('kg'), salePrice: 0, reorderLevel: 0, isActive: true, showOnCounter: false }).id
@@ -67,22 +82,22 @@ try {
 
   // ------------------------------------------------------------ purchases & average cost
   const sup = saveSupplier(me, { name: 'Dairy', phone: '', address: '', openingBalance: 100000, notes: '', isActive: true }).id
-  savePurchase(me, { date: today, supplierId: sup, billNo: '1', paid: 0, note: '', lines: [{ itemId: milk, qty: Q(10), unitCost: 20000 }, { itemId: cola, qty: Q(24), unitCost: 8000 }, { itemId: sugar, qty: Q(5), unitCost: 15000 }] })
-  const p2 = savePurchase(me, { date: today, supplierId: sup, billNo: '2', paid: 100000, note: '', lines: [{ itemId: milk, qty: Q(10), unitCost: 22000 }] })
+  savePurchase(me, { date: today, supplierId: sup, billNo: '1', payments: [], note: '', lines: [{ itemId: milk, qty: Q(10), unitCost: 20000 }, { itemId: cola, qty: Q(24), unitCost: 8000 }, { itemId: sugar, qty: Q(5), unitCost: 15000 }] })
+  const p2 = savePurchase(me, { date: today, supplierId: sup, billNo: '2', payments: C(100000), note: '', lines: [{ itemId: milk, qty: Q(10), unitCost: 22000 }] })
   check('milk stock after purchases', stockOf(milk) === Q(20), stockOf(milk))
   check('milk average cost 210', getItem(milk).avgCost === 21000, getItem(milk).avgCost)
   check('purchase total', p2.total === 220000)
   // opening 1000 + first purchase (200000+192000+75000) + second (220000 − 100000 paid)
   check('supplier balance', listSuppliers().find((s) => s.id === sup)!.balance === 100000 + 467000 + 120000, listSuppliers()[0].balance)
-  throws('cash purchase must be fully paid', () => savePurchase(me, { date: today, supplierId: null, billNo: '', paid: 0, note: '', lines: [{ itemId: milk, qty: 1000, unitCost: 100 }] }), /fully paid/)
-  throws('cannot purchase a dish', () => savePurchase(me, { date: today, supplierId: null, billNo: '', paid: 100, note: '', lines: [{ itemId: tea, qty: 1000, unitCost: 100 }] }), /recipe/)
+  throws('cash purchase must be fully paid', () => savePurchase(me, { date: today, supplierId: null, billNo: '', payments: [], note: '', lines: [{ itemId: milk, qty: 1000, unitCost: 100 }] }), /fully paid/)
+  throws('cannot purchase a dish', () => savePurchase(me, { date: today, supplierId: null, billNo: '', payments: C(100), note: '', lines: [{ itemId: tea, qty: 1000, unitCost: 100 }] }), /recipe/)
 
   // edit purchase 2: cost 240 → average (10×200 + 10×240) / 20 = 220
-  savePurchase(me, { id: p2.id, date: today, supplierId: sup, billNo: '2', paid: 100000, note: '', lines: [{ itemId: milk, qty: Q(10), unitCost: 24000 }] })
+  savePurchase(me, { id: p2.id, date: today, supplierId: sup, billNo: '2', payments: C(100000), note: '', lines: [{ itemId: milk, qty: Q(10), unitCost: 24000 }] })
   check('average cost follows an edited purchase', getItem(milk).avgCost === 22000, getItem(milk).avgCost)
 
   // ------------------------------------------------------------ sales use recipes
-  const sale = saveSale(me, { customerId: null, discount: 0, paymentMethod: 'cash', received: 50000, lines: [{ itemId: tea, qty: Q(2), price: 6000 }, { itemId: cola, qty: Q(1), price: 10000 }] })
+  const sale = saveSale(me, { customerId: null, discount: 0, payments: C(22000), received: 50000, lines: [{ itemId: tea, qty: Q(2), price: 6000 }, { itemId: cola, qty: Q(1), price: 10000 }] })
   check('sale total', sale.total === 22000, sale.total)
   check('change', sale.change === 28000)
   check('dish sale uses milk from its recipe', stockOf(milk) === Q(20) - Q(0.3), stockOf(milk))
@@ -91,8 +106,8 @@ try {
   // cost: tea 2 × (0.15 L × 220 + 0.02 kg × 150) = 2 × (33 + 3) = 72 rupees... in paisa 7200; cola 8000
   check('sale cost recorded', sale.cost === 6600 + 600 + 8000, sale.cost)
   check('sale numbering', sale.no === 1)
-  throws('ingredient cannot be sold', () => saveSale(me, { customerId: null, discount: 0, paymentMethod: 'cash', lines: [{ itemId: milk, qty: 1000, price: 100 }] }), /ingredient/)
-  throws('discount above bill', () => saveSale(me, { customerId: null, discount: 999999, paymentMethod: 'cash', lines: [{ itemId: cola, qty: 1000, price: 10000 }] }), /Discount/)
+  throws('ingredient cannot be sold', () => saveSale(me, { customerId: null, discount: 0, payments: [], lines: [{ itemId: milk, qty: 1000, price: 100 }] }), /ingredient/)
+  throws('discount above bill', () => saveSale(me, { customerId: null, discount: 999999, payments: [], lines: [{ itemId: cola, qty: 1000, price: 10000 }] }), /Discount/)
 
   voidSale(me, sale.id, 'test')
   check('void restores stock', stockOf(milk) === Q(20) && stockOf(cola) === Q(24))
@@ -100,19 +115,19 @@ try {
   check('voided sale keeps its record', !!getSale(sale.id).voidedAt)
 
   // ------------------------------------------------------------ edit a sale
-  const s2 = saveSale(me, { customerId: null, discount: 1000, paymentMethod: 'card', lines: [{ itemId: cola, qty: Q(3), price: 10000 }] })
+  const s2 = saveSale(me, { customerId: null, discount: 1000, payments: B(29000), lines: [{ itemId: cola, qty: Q(3), price: 10000 }] })
   check('discount applied', s2.total === 29000)
-  const s2e = saveSale(me, { id: s2.id, customerId: null, discount: 0, paymentMethod: 'card', lines: [{ itemId: cola, qty: Q(2), price: 10000 }] })
+  const s2e = saveSale(me, { id: s2.id, customerId: null, discount: 0, payments: B(20000), lines: [{ itemId: cola, qty: Q(2), price: 10000 }] })
   check('edited sale keeps its number', s2e.no === s2.no && s2e.total === 20000)
   check('edited sale stock', stockOf(cola) === Q(22))
 
   // ------------------------------------------------------------ customers & khata
   const cust = saveCustomer(me, { name: 'Ahmed', phone: '', type: 'Staff', creditLimit: 30000, openingBalance: 5000, notes: '', isActive: true }).id
-  saveSale(me, { customerId: cust, discount: 0, paymentMethod: 'credit', paid: 2000, lines: [{ itemId: tea, qty: Q(3), price: 6000 }] })
+  saveSale(me, { customerId: cust, discount: 0, payments: C(2000), lines: [{ itemId: tea, qty: Q(3), price: 6000 }] })
   check('khata balance', listCustomers().find((c) => c.id === cust)!.balance === 5000 + 18000 - 2000)
-  throws('credit limit enforced', () => saveSale(me, { customerId: cust, discount: 0, paymentMethod: 'credit', lines: [{ itemId: cola, qty: Q(2), price: 10000 }] }), /credit limit/)
-  throws('credit needs a customer', () => saveSale(me, { customerId: null, discount: 0, paymentMethod: 'credit', lines: [{ itemId: cola, qty: Q(1), price: 10000 }] }), /customer/)
-  const pay = savePayment(me, { date: today, partyType: 'customer', partyId: cust, amount: 10000, method: 'cash', note: '' })
+  throws('credit limit enforced', () => saveSale(me, { customerId: cust, discount: 0, payments: [], lines: [{ itemId: cola, qty: Q(2), price: 10000 }] }), /credit limit/)
+  throws('credit needs a customer', () => saveSale(me, { customerId: null, discount: 0, payments: [], lines: [{ itemId: cola, qty: Q(1), price: 10000 }] }), /customer/)
+  const pay = savePayment(me, { date: today, partyType: 'customer', partyId: cust, amount: 10000, payments: C(10000), note: '' })
   check('payment reduces khata', listCustomers().find((c) => c.id === cust)!.balance === 11000)
   const st = customerStatement({ id: cust, from: today, to: today })
   check('statement closing equals balance', st.closing === 11000 && st.opening === 5000, st)
@@ -139,14 +154,14 @@ try {
 
   // ------------------------------------------------------------ no-stock rule
   updateSettings(me, { 'sales.allow_no_stock': false })
-  throws('selling more than stock is blocked when not allowed', () => saveSale(me, { customerId: null, discount: 0, paymentMethod: 'cash', lines: [{ itemId: cola, qty: Q(500), price: 10000 }] }), /Not enough Cola/)
+  throws('selling more than stock is blocked when not allowed', () => saveSale(me, { customerId: null, discount: 0, payments: C(5000000), lines: [{ itemId: cola, qty: Q(500), price: 10000 }] }), /Not enough Cola/)
   updateSettings(me, { 'sales.allow_no_stock': true, 'sales.tax_percent': 5 })
-  const taxed = saveSale(me, { customerId: null, discount: 0, paymentMethod: 'cash', lines: [{ itemId: cola, qty: Q(1), price: 10000 }] })
+  const taxed = saveSale(me, { customerId: null, discount: 0, payments: C(10500), lines: [{ itemId: cola, qty: Q(1), price: 10000 }] })
   check('sales tax', taxed.tax === 500 && taxed.total === 10500)
   updateSettings(me, { 'sales.tax_percent': 0 })
 
   // ------------------------------------------------------------ voiding a purchase
-  const p3 = savePurchase(me, { date: today, supplierId: sup, billNo: '', paid: 0, note: '', lines: [{ itemId: cola, qty: Q(12), unitCost: 9000 }] })
+  const p3 = savePurchase(me, { date: today, supplierId: sup, billNo: '', payments: [], note: '', lines: [{ itemId: cola, qty: Q(12), unitCost: 9000 }] })
   const colaBefore = stockOf(cola)
   voidPurchase(me, p3.id, 'returned')
   check('void purchase removes stock', stockOf(cola) === colaBefore - Q(12))
@@ -157,7 +172,7 @@ try {
 
   // ------------------------------------------------------------ expenses, reports, dashboard
   const gas = (db.prepare("SELECT id FROM categories WHERE kind = 'expense' AND name = 'Gas'").get() as { id: number }).id
-  saveExpense(me, { date: today, categoryId: gas, amount: 250000, paidTo: 'Gas co', method: 'cash', note: '' })
+  saveExpense(me, { date: today, categoryId: gas, amount: 250000, paidTo: 'Gas co', payments: C(250000), note: '' })
   for (const r of REPORTS) {
     const res = runReport({ id: r.id, from: today, to: today })
     check(`report ${r.id} runs`, Array.isArray(res.rows) && res.columns.length > 0)
@@ -171,6 +186,79 @@ try {
   check('dashboard sales today', dash.salesToday === sales['total'] && dash.billsToday === sales['bills'])
   check('receipt prints', receiptHtml(getSale(taxed.id), getAllSettings()).includes('TOTAL'))
 
+  // ------------------------------------------------------------ part cash, part bank
+  {
+    const c0 = bal(cash), b0 = bal(bank), h0 = bal(bank2)
+    const price = getItem(cola).salePrice
+    const buy = (payments: { accountId: number; amount: number }[], extra = {}) => saveSale(me, { customerId: null, discount: 0, payments, lines: [{ itemId: cola, qty: Q(2), price }], ...extra })
+    const split = buy([...C(12000), ...B(price * 2 - 12000)], { received: 15000 })
+    check('split sale: cash part in the drawer, bank part in the bank', bal(cash) === c0 + 12000 && bal(bank) === b0 + price * 2 - 12000)
+    check('split sale: change is from the cash part', split.change === 3000 && split.payments.length === 2)
+    check('receipt shows both parts', /Paid: Cash/.test(receiptHtml(split, getAllSettings())) && /Paid: Meezan Bank/.test(receiptHtml(split, getAllSettings())))
+    throws('overpaid bill', () => buy([...C(price * 2), ...B(1)]), /more than/)
+    throws('underpaid bill without a customer', () => buy(C(100)), /customer/)
+    throws('cash received less than the cash part', () => buy([...C(12000), ...B(price * 2 - 12000)], { received: 11000 }), /less than/)
+    throws('unknown bank', () => buy([{ accountId: 999, amount: price * 2 }]), /bank/)
+    saveSale(me, { id: split.id, customerId: null, discount: 0, payments: [{ accountId: bank2, amount: price * 2 }], lines: [{ itemId: cola, qty: Q(2), price }] })
+    check('editing a sale moves the money to the new account', bal(cash) === c0 && bal(bank) === b0 && bal(bank2) === h0 + price * 2)
+    voidSale(me, split.id, 'x')
+    check('voiding a sale takes the money back out', bal(bank2) === h0)
+    check('voided bill still shows how it was paid', getSale(split.id).payments.length === 1)
+    const kh = saveSale(me, { customerId: cust, discount: 0, payments: [...C(2000), ...B(3000)], lines: [{ itemId: tea, qty: Q(1), price: 6500 }] })
+    check('part cash, part bank, rest on khata', kh.paid === 5000 && kh.total - kh.paid === 1500)
+    const rcv = savePayment(me, { date: today, partyType: 'customer', partyId: cust, amount: 1500, payments: [...C(500), ...B(1000)], note: '' })
+    check('customer payment split', rcv.payments.length === 2 && bal(cash) === c0 + 2500 && bal(bank) === b0 + 4000)
+    throws('split must add up', () => savePayment(me, { date: today, partyType: 'customer', partyId: cust, amount: 1500, payments: C(500), note: '', allowDuplicate: true }), /add up/)
+    throws('same payment twice warns', () => savePayment(me, { date: today, partyType: 'customer', partyId: cust, amount: 1500, payments: C(1500), note: '' }), /already recorded/)
+    const again = savePayment(me, { date: today, partyType: 'customer', partyId: cust, amount: 1500, payments: C(1500), note: '', allowDuplicate: true })
+    voidPayment(me, again.id, 'x')
+    const tr = saveTransfer(me, { date: today, fromId: cash, toId: bank2, amount: 1000, note: '' })
+    check('transfer moves money', bal(cash) === c0 + 1500 && bal(bank2) === h0 + 1000)
+    throws('same transfer twice warns', () => saveTransfer(me, { date: today, fromId: cash, toId: bank2, amount: 1000, note: '' }), /already recorded/)
+    voidTransfer(me, tr.id, 'x')
+    check('voided transfer undone', bal(cash) === c0 + 2500 && bal(bank2) === h0)
+    saveTransfer(me, { date: today, fromId: null, toId: cash, amount: 700, note: 'owner' })
+    check('money added by the owner', bal(cash) === c0 + 3200)
+    saveAccount(me, { id: bank2, name: 'HBL', accountNo: '', openingBalance: 0, isActive: false })
+    throws('closed bank cannot be used', () => buy([{ accountId: bank2, amount: price * 2 }]), /closed/)
+  }
+
+  // ------------------------------------------------------------ reports agree with each other
+  {
+    saveSale(me, { customerId: null, discount: 777, payments: C(6500 * 3 + 11000 - 777), lines: [{ itemId: tea, qty: Q(3), price: 6500 }, { itemId: cola, qty: Q(1), price: 11000 }] })
+    const rep = (id: (typeof REPORTS)[number]['id']) => runReport({ id, from: today, to: today })
+    const d = rep('daily_sales').totals!, n = (v: unknown) => Number(v)
+    check('cash + bank + khata = total sales', n(d['cash']) + n(d['bank']) + n(d['khata']) === n(d['total']), d)
+    check('sales by payment adds up to total sales', rep('sales_by_payment').totals!['amount'] === d['total'])
+    for (const id of ['sales_by_item', 'sales_by_category'] as const) {
+      const t = rep(id).totals!
+      check(`${id} profit and discount match`, t['profit'] === d['profit'] && t['discount'] === d['discount'] && t['net'] === n(d['gross']) - n(d['discount']), { t, d })
+    }
+    check('gross profit matches P&L', rep('profit_loss').rows.find((r) => r['line'] === 'Gross profit')!['amount'] === d['profit'])
+    const sumRep = rep('accounts_summary')
+    for (const a of listAccounts()) {
+      const r = sumRep.rows.find((x) => x['name'] === a.name)!
+      check(`${a.name}: summary closing = balance`, r['closing'] === a.balance, r)
+      check(`${a.name}: summary adds up`, n(r['opening']) + n(r['sales']) + n(r['received']) + n(r['moved_in']) - n(r['purchases']) - n(r['suppliers']) - n(r['expenses']) - n(r['moved_out']) === n(r['closing']), r)
+      const st = accountStatement({ id: a.id, from: today, to: today })
+      check(`${a.name}: statement closing = balance`, st.closing === a.balance && st.opening === a.openingBalance)
+    }
+    const book = rep('account_book').totals!
+    check('cash & bank book matches balances', n(book['money_in']) - n(book['money_out']) === listAccounts().reduce((s, a) => s + a.balance - a.openingBalance, 0))
+    const dd = dashboard()
+    check('dashboard cash and bank', dd.cashBalance === bal(cash) && dd.bankBalance === bal(bank) + bal(bank2))
+  }
+
+  // ------------------------------------------------------------ nothing entered twice
+  throws('extra spaces do not make a new item', () => saveItem(me, { name: '  Sugar ', kind: 'ingredient', categoryId: null, unitId: unit('kg'), salePrice: 0, reorderLevel: 0, isActive: true, showOnCounter: false }), /already exists/)
+  throws('same supplier bill twice', () => savePurchase(me, { date: today, supplierId: sup, billNo: '2', payments: [], note: '', lines: [{ itemId: milk, qty: 1000, unitCost: 100 }] }), /already entered/)
+  throws('same item twice on a purchase', () => savePurchase(me, { date: today, supplierId: sup, billNo: '77', payments: [], note: '', lines: [{ itemId: milk, qty: 1000, unitCost: 100 }, { itemId: milk, qty: 1000, unitCost: 100 }] }), /twice/)
+  throws('same expense twice warns', () => saveExpense(me, { date: today, categoryId: gas, amount: 250000, paidTo: 'gas CO', payments: C(250000), note: '' }), /already recorded/)
+  throws('opening stock once per item', () => saveAdjustment(me, { date: today, itemId: sugar, qty: Q(1), reason: 'opening', unitCost: 1, note: '' }), /already entered/)
+  throws('two units with the same short name', () => saveUnit(me, { name: 'Kilo', short: 'KG', allowDecimal: true, isActive: true }), /already uses/)
+  saveCustomer(me, { name: 'Phone A', phone: '0300-1234567', type: '', creditLimit: 0, openingBalance: 0, notes: '', isActive: true })
+  throws('same phone warns', () => saveCustomer(me, { name: 'Phone B', phone: '03001234567', type: '', creditLimit: 0, openingBalance: 0, notes: '', isActive: true }), /phone/)
+
   // ------------------------------------------------------------ roles & permissions
   const cashierRole = listRoles().find((r) => r.code === 'cashier')!
   saveUser(me, { username: 'cash1', fullName: 'Cashier One', roleId: cashierRole.id, isActive: true, password: 'pass1234' })
@@ -179,8 +267,8 @@ try {
   const cashierId = login({ username: 'cash1', password: 'pass1234' }).id
   db.prepare("UPDATE users SET must_change_password = 0 WHERE username = 'cash1'").run()
   throws('cashier cannot see reports', () => requirePermission('reports.view'), /permission/)
-  throws('cashier cannot change price', () => saveSale(cashierId, { customerId: null, discount: 0, paymentMethod: 'cash', lines: [{ itemId: cola, qty: Q(1), price: 1 }] }), /not allowed/)
-  const cs = saveSale(cashierId, { customerId: null, discount: 0, paymentMethod: 'cash', lines: [{ itemId: cola, qty: Q(1), price: 11000 }] })
+  throws('cashier cannot change price', () => saveSale(cashierId, { customerId: null, discount: 0, payments: [], lines: [{ itemId: cola, qty: Q(1), price: 1 }] }), /not allowed/)
+  const cs = saveSale(cashierId, { customerId: null, discount: 0, payments: C(11000), lines: [{ itemId: cola, qty: Q(1), price: 11000 }] })
   check('cashier can sell at list price', cs.total === 11000)
   logout()
   login({ username: 'boss', password: 'secret123' })
@@ -196,7 +284,35 @@ try {
   const demo = dashboard()
   check('demo data loads', demo.last7.some((d) => d.sales > 0), demo.last7)
   for (const r of REPORTS) runReport({ id: r.id, from: '2000-01-01', to: today })
+  check('demo accounts stay above zero', listAccounts().every((a) => a.balance >= 0), listAccounts())
   closeDatabase()
+
+  // ------------------------------------------------------------ upgrading a version 1 database
+  {
+    const old = new Database(join(dir, 'old.db'))
+    runMigrations(old, 1)
+    old.exec(`
+      INSERT INTO roles (code, name, is_system) VALUES ('owner', 'Owner', 1), ('manager', 'Manager', 0);
+      INSERT INTO role_permissions VALUES (2, 'reports.view');
+      INSERT INTO settings VALUES ('receipt.auto_print', 'true'), ('sales.default_payment', '"card"');
+      INSERT INTO categories (name, kind) VALUES ('Rent', 'expense');
+      INSERT INTO customers (name, created_at) VALUES ('K', 'x');
+      INSERT INTO sales (no, date, at, customer_id, subtotal, total, payment_method, paid, created_at, updated_at, voided_at) VALUES
+        (1, '2026-01-01', 'x', NULL, 1000, 1000, 'cash', 1000, 'x', 'x', NULL), (2, '2026-01-01', 'x', NULL, 2000, 2000, 'card', 2000, 'x', 'x', NULL),
+        (3, '2026-01-01', 'x', 1, 5000, 5000, 'credit', 400, 'x', 'x', NULL), (4, '2026-01-01', 'x', NULL, 9000, 9000, 'cash', 9000, 'x', 'x', 'x');
+      INSERT INTO purchases (no, date, total, paid, created_at, updated_at) VALUES (1, '2026-01-01', 300, 300, 'x', 'x');
+      INSERT INTO payments (date, party_type, party_id, amount, method, created_at) VALUES ('2026-01-02', 'customer', 1, 600, 'bank', 'x');
+      INSERT INTO expenses (date, category_id, amount, method, created_at) VALUES ('2026-01-02', 1, 150, 'cash', 'x');`)
+    old.close()
+    openDatabase(join(dir, 'old.db'), join(dir, 'bk'))
+    seedDefaults()
+    const acc = listAccounts()
+    check('upgrade: cash and bank balances', acc.length === 2 && acc[0].balance === 1000 + 400 - 300 - 150 && acc[1].balance === 2000 + 600, acc)
+    check('upgrade: settings and permissions', getAllSettings()['sales.default_payment'] === 'bank' && listRoles().find((r) => r.code === 'manager')!.permissions.includes('accounts.manage'))
+    const t = runReport({ id: 'daily_sales', from: '2026-01-01', to: '2026-01-01' }).totals!
+    check('upgrade: reports', t['cash'] === 1400 && t['bank'] === 2000 && t['khata'] === 4600, t)
+    closeDatabase()
+  }
 
   console.log(`✓ All ${passed} checks passed`)
 } catch (e) {

@@ -12,6 +12,7 @@ export const PERMISSIONS = {
   'customers.manage': 'Manage customers (khata accounts)',
   'suppliers.manage': 'Manage suppliers',
   'payments.manage': 'Receive from customers and pay suppliers',
+  'accounts.manage': 'Manage cash & bank accounts, see balances and transfer money',
   'expenses.manage': 'Enter, edit and void expenses',
   'reports.view': 'See reports, costs and profit',
   'users.manage': 'Manage user accounts',

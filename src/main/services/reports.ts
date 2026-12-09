@@ -1,6 +1,7 @@
 import { QTY_SCALE, REPORTS, reasonLabel, type DashboardData, type DateRange, type ReportId, type ReportResult } from '@shared/api'
 import { addDays, localDate } from '@shared/dates'
 import { getDb } from '../db/database'
+import { ENTRY_SQL, listAccounts } from './accounts'
 import { assert } from './core'
 import { listCustomers, listSuppliers } from './parties'
 import { stockLevels } from './stock'
@@ -29,11 +30,10 @@ export function dashboard(): DashboardData {
   const monthStart = `${today.slice(0, 7)}-01`
   const t = salesTotals(today, today)
   const m = salesTotals(monthStart, today)
-  const cashIn = one<{ t: number }>(`SELECT COALESCE(SUM(s.paid), 0) AS t FROM sales s WHERE ${LIVE} AND s.date = ? AND s.payment_method <> 'card'`, today).t
-    + one<{ t: number }>("SELECT COALESCE(SUM(amount), 0) AS t FROM payments WHERE voided_at IS NULL AND party_type = 'customer' AND method = 'cash' AND date = ?", today).t
-  const cashOut = one<{ t: number }>('SELECT COALESCE(SUM(paid), 0) AS t FROM purchases WHERE voided_at IS NULL AND date = ?', today).t
-    + one<{ t: number }>("SELECT COALESCE(SUM(amount), 0) AS t FROM payments WHERE voided_at IS NULL AND party_type = 'supplier' AND method = 'cash' AND date = ?", today).t
-    + one<{ t: number }>("SELECT COALESCE(SUM(amount), 0) AS t FROM expenses WHERE voided_at IS NULL AND method = 'cash' AND date = ?", today).t
+  const accounts = listAccounts()
+  const cash = accounts.filter((x) => x.kind === 'cash')
+  const banks = accounts.filter((x) => x.kind === 'bank')
+  const add = (list: typeof accounts, k: 'balance' | 'inToday' | 'outToday') => list.reduce((s, x) => s + x[k], 0)
   const last7: DashboardData['last7'] = []
   for (let i = 6; i >= 0; i--) {
     const d = addDays(today, -i)
@@ -45,8 +45,12 @@ export function dashboard(): DashboardData {
     salesToday: t.total,
     billsToday: t.bills,
     profitToday: grossProfit(t),
-    cashInToday: cashIn,
-    cashOutToday: cashOut,
+    cashBalance: add(cash, 'balance'),
+    cashInToday: add(cash, 'inToday'),
+    cashOutToday: add(cash, 'outToday'),
+    bankBalance: add(banks, 'balance'),
+    bankInToday: add(banks, 'inToday'),
+    bankOutToday: add(banks, 'outToday'),
     expensesToday: expensesTotal(today, today),
     salesMonth: m.total,
     profitMonth: grossProfit(m) + adjustmentsTotal(monthStart, today) - expensesTotal(monthStart, today),
@@ -65,6 +69,23 @@ export function dashboard(): DashboardData {
 const range = (a: DateRange): string => (a.from === a.to ? a.from : `${a.from} to ${a.to}`)
 const sum = (rows: Record<string, unknown>[], key: string): number => rows.reduce((s, r) => s + (Number(r[key]) || 0), 0)
 
+/**
+ * The bills' discounts shared out over their items (rounded so they add up exactly), and each row's profit and share,
+ * so that the totals agree with the sales summary and the profit & loss.
+ */
+function finishSales(rows: Record<string, number | string>[], from: string, to: string): Record<string, number> {
+  const discount = salesTotals(from, to).discount
+  for (const r of rows) r['discount'] = Math.round(Number(r['discount']))
+  if (rows.length) rows[0]['discount'] = Number(rows[0]['discount']) + discount - sum(rows, 'discount')
+  for (const r of rows) {
+    r['net'] = Number(r['amount']) - Number(r['discount'])
+    r['profit'] = r['net'] - Number(r['cost'])
+  }
+  const net = sum(rows, 'net')
+  for (const r of rows) r['share'] = net ? Number(r['net']) / net : 0
+  return { amount: sum(rows, 'amount'), discount, net, cost: sum(rows, 'cost'), profit: sum(rows, 'profit'), share: net ? 1 : 0 }
+}
+
 export function runReport(a: { id: ReportId } & DateRange): ReportResult {
   const def = REPORTS.find((r) => r.id === a.id)
   assert(def, 'Unknown report')
@@ -76,61 +97,95 @@ export function runReport(a: { id: ReportId } & DateRange): ReportResult {
     case 'daily_sales': {
       const rows = all<Record<string, number | string>>(`
         SELECT s.date, COUNT(*) AS bills, SUM(s.subtotal) AS gross, SUM(s.discount) AS discount, SUM(s.tax) AS tax, SUM(s.total) AS total,
-               SUM(CASE WHEN s.payment_method = 'cash' THEN s.total ELSE 0 END) AS cash,
-               SUM(CASE WHEN s.payment_method = 'card' THEN s.total ELSE 0 END) AS card,
-               SUM(CASE WHEN s.payment_method = 'credit' THEN s.total ELSE 0 END) AS credit,
+               SUM((SELECT COALESCE(SUM(e.amount), 0) FROM account_entries e JOIN accounts ac ON ac.id = e.account_id WHERE e.source = 'sale' AND e.source_id = s.id AND e.voided = 0 AND ac.kind = 'cash')) AS cash,
+               SUM((SELECT COALESCE(SUM(e.amount), 0) FROM account_entries e JOIN accounts ac ON ac.id = e.account_id WHERE e.source = 'sale' AND e.source_id = s.id AND e.voided = 0 AND ac.kind = 'bank')) AS bank,
+               SUM(s.total - s.paid) AS khata,
                SUM((SELECT SUM(l.cost) FROM sale_lines l WHERE l.sale_id = s.id)) AS cost
           FROM sales s WHERE ${LIVE} AND s.date BETWEEN ? AND ? GROUP BY s.date ORDER BY s.date`, from, to)
       for (const r of rows) r['profit'] = Number(r['gross']) - Number(r['discount']) - Number(r['cost'])
-      const cols = ['bills', 'gross', 'discount', 'tax', 'total', 'cash', 'card', 'credit', 'cost', 'profit']
+      const cols = ['bills', 'gross', 'discount', 'tax', 'total', 'cash', 'bank', 'khata', 'cost', 'profit']
       return {
         ...base,
         columns: [{ key: 'date', label: 'Date', type: 'date' }, { key: 'bills', label: 'Bills', type: 'int' }, { key: 'gross', label: 'Gross', type: 'money' },
           { key: 'discount', label: 'Discount', type: 'money' }, { key: 'tax', label: 'Tax', type: 'money' }, { key: 'total', label: 'Total', type: 'money' },
-          { key: 'cash', label: 'Cash', type: 'money' }, { key: 'card', label: 'Card', type: 'money' }, { key: 'credit', label: 'Credit', type: 'money' },
+          { key: 'cash', label: 'Cash', type: 'money' }, { key: 'bank', label: 'Bank', type: 'money' }, { key: 'khata', label: 'Khata', type: 'money' },
           { key: 'cost', label: 'Cost', type: 'money' }, { key: 'profit', label: 'Profit', type: 'money' }],
         rows, totals: Object.fromEntries([['date', 'Total'], ...cols.map((c) => [c, sum(rows, c)])])
       }
     }
     case 'sales_by_item': {
       const rows = all<Record<string, number | string>>(`
-        SELECT l.name, c.name AS category, u.short AS unit, SUM(l.qty) AS qty, SUM(l.amount) AS amount, SUM(l.cost) AS cost, SUM(l.amount) - SUM(l.cost) AS profit
+        SELECT l.name, c.name AS category, u.short AS unit, SUM(l.qty) AS qty, SUM(l.amount) AS amount, SUM(CASE WHEN s.subtotal > 0 THEN 1.0 * s.discount * l.amount / s.subtotal ELSE 0 END) AS discount, SUM(l.cost) AS cost
           FROM sale_lines l JOIN sales s ON s.id = l.sale_id JOIN items i ON i.id = l.item_id LEFT JOIN categories c ON c.id = i.category_id JOIN units u ON u.id = i.unit_id
          WHERE ${LIVE} AND s.date BETWEEN ? AND ? GROUP BY l.item_id ORDER BY amount DESC`, from, to)
-      const total = sum(rows, 'amount')
-      for (const r of rows) r['share'] = total ? Number(r['amount']) / total : 0
+      const totals = finishSales(rows, from, to)
       return {
         ...base,
         columns: [{ key: 'name', label: 'Item', type: 'text' }, { key: 'category', label: 'Category', type: 'text' }, { key: 'qty', label: 'Qty sold', type: 'qty' },
-          { key: 'unit', label: 'Unit', type: 'text' }, { key: 'amount', label: 'Sales', type: 'money' }, { key: 'cost', label: 'Cost', type: 'money' },
+          { key: 'unit', label: 'Unit', type: 'text' }, { key: 'amount', label: 'Gross', type: 'money' }, { key: 'discount', label: 'Discount', type: 'money' }, { key: 'net', label: 'Net sales', type: 'money' }, { key: 'cost', label: 'Cost', type: 'money' },
           { key: 'profit', label: 'Profit', type: 'money' }, { key: 'share', label: 'Share', type: 'pct' }],
-        rows, totals: { name: 'Total', amount: total, cost: sum(rows, 'cost'), profit: sum(rows, 'profit'), share: total ? 1 : 0 }
+        rows, totals: { name: 'Total', ...totals }
       }
     }
     case 'sales_by_category': {
       const rows = all<Record<string, number | string>>(`
-        SELECT COALESCE(c.name, 'No category') AS category, COUNT(DISTINCT l.item_id) AS items, SUM(l.amount) AS amount, SUM(l.cost) AS cost, SUM(l.amount) - SUM(l.cost) AS profit
+        SELECT COALESCE(c.name, 'No category') AS category, COUNT(DISTINCT l.item_id) AS items, SUM(l.amount) AS amount, SUM(CASE WHEN s.subtotal > 0 THEN 1.0 * s.discount * l.amount / s.subtotal ELSE 0 END) AS discount, SUM(l.cost) AS cost
           FROM sale_lines l JOIN sales s ON s.id = l.sale_id JOIN items i ON i.id = l.item_id LEFT JOIN categories c ON c.id = i.category_id
          WHERE ${LIVE} AND s.date BETWEEN ? AND ? GROUP BY c.id ORDER BY amount DESC`, from, to)
-      const total = sum(rows, 'amount')
-      for (const r of rows) r['share'] = total ? Number(r['amount']) / total : 0
+      const totals = finishSales(rows, from, to)
       return {
         ...base,
-        columns: [{ key: 'category', label: 'Category', type: 'text' }, { key: 'items', label: 'Items', type: 'int' }, { key: 'amount', label: 'Sales', type: 'money' },
+        columns: [{ key: 'category', label: 'Category', type: 'text' }, { key: 'items', label: 'Items', type: 'int' }, { key: 'amount', label: 'Gross', type: 'money' },
+          { key: 'discount', label: 'Discount', type: 'money' }, { key: 'net', label: 'Net sales', type: 'money' },
           { key: 'cost', label: 'Cost', type: 'money' }, { key: 'profit', label: 'Profit', type: 'money' }, { key: 'share', label: 'Share', type: 'pct' }],
-        rows, totals: { category: 'Total', amount: total, cost: sum(rows, 'cost'), profit: sum(rows, 'profit'), share: total ? 1 : 0 }
+        rows, totals: { category: 'Total', ...totals }
       }
     }
     case 'sales_by_payment': {
       const rows = all<Record<string, number | string>>(`
-        SELECT CASE s.payment_method WHEN 'cash' THEN 'Cash' WHEN 'card' THEN 'Card / online' ELSE 'Credit (khata)' END AS method,
-               COUNT(*) AS bills, SUM(s.total) AS total, SUM(s.paid) AS paid, SUM(s.total - s.paid) AS due
-          FROM sales s WHERE ${LIVE} AND s.date BETWEEN ? AND ? GROUP BY s.payment_method ORDER BY total DESC`, from, to)
+        SELECT ac.name AS method, COUNT(DISTINCT s.id) AS bills, SUM(e.amount) AS amount
+          FROM account_entries e JOIN sales s ON s.id = e.source_id JOIN accounts ac ON ac.id = e.account_id
+         WHERE e.source = 'sale' AND e.voided = 0 AND ${LIVE} AND s.date BETWEEN ? AND ? GROUP BY ac.id ORDER BY ac.kind = 'bank', amount DESC`, from, to)
+      const k = one<{ bills: number; amount: number }>(`SELECT COUNT(*) AS bills, COALESCE(SUM(s.total - s.paid), 0) AS amount FROM sales s WHERE ${LIVE} AND s.total > s.paid AND s.date BETWEEN ? AND ?`, from, to)
+      if (k.bills) rows.push({ method: 'Khata (to be paid later)', ...k })
+      const t = salesTotals(from, to)
+      for (const r of rows) r['share'] = t.total ? Number(r['amount']) / t.total : 0
       return {
         ...base,
-        columns: [{ key: 'method', label: 'Payment', type: 'text' }, { key: 'bills', label: 'Bills', type: 'int' }, { key: 'total', label: 'Total', type: 'money' },
-          { key: 'paid', label: 'Paid', type: 'money' }, { key: 'due', label: 'On khata', type: 'money' }],
-        rows, totals: { method: 'Total', bills: sum(rows, 'bills'), total: sum(rows, 'total'), paid: sum(rows, 'paid'), due: sum(rows, 'due') }
+        columns: [{ key: 'method', label: 'Paid into', type: 'text' }, { key: 'bills', label: 'Bills', type: 'int' }, { key: 'amount', label: 'Amount', type: 'money' }, { key: 'share', label: 'Share', type: 'pct' }],
+        // A bill paid part cash, part bank is counted in both rows but once in the total.
+        rows, totals: { method: 'Total sales', bills: t.bills, amount: sum(rows, 'amount'), share: t.total ? 1 : 0 }
+      }
+    }
+    case 'accounts_summary': {
+      const rows = all<Record<string, number | string>>(`
+        SELECT a.name, a.opening_balance + COALESCE(SUM(CASE WHEN e.date < @from THEN e.amount END), 0) AS opening,
+               COALESCE(SUM(CASE WHEN e.date >= @from AND e.source = 'sale' THEN e.amount END), 0) AS sales,
+               COALESCE(SUM(CASE WHEN e.date >= @from AND e.source = 'payment' AND e.amount > 0 THEN e.amount END), 0) AS received,
+               COALESCE(SUM(CASE WHEN e.date >= @from AND e.source = 'transfer' AND e.amount > 0 THEN e.amount END), 0) AS moved_in,
+               COALESCE(-SUM(CASE WHEN e.date >= @from AND e.source = 'purchase' THEN e.amount END), 0) AS purchases,
+               COALESCE(-SUM(CASE WHEN e.date >= @from AND e.source = 'payment' AND e.amount < 0 THEN e.amount END), 0) AS suppliers,
+               COALESCE(-SUM(CASE WHEN e.date >= @from AND e.source = 'expense' THEN e.amount END), 0) AS expenses,
+               COALESCE(-SUM(CASE WHEN e.date >= @from AND e.source = 'transfer' AND e.amount < 0 THEN e.amount END), 0) AS moved_out,
+               a.opening_balance + COALESCE(SUM(e.amount), 0) AS closing
+          FROM accounts a LEFT JOIN account_entries e ON e.account_id = a.id AND e.voided = 0 AND e.date <= @to
+         GROUP BY a.id ORDER BY a.kind = 'bank', a.name`, { from, to })
+      const cols: [string, string][] = [['opening', 'Opening'], ['sales', 'Sales'], ['received', 'From customers'], ['moved_in', 'Moved in'], ['purchases', 'Purchases'],
+        ['suppliers', 'To suppliers'], ['expenses', 'Expenses'], ['moved_out', 'Moved out'], ['closing', 'Closing']]
+      return {
+        ...base,
+        columns: [{ key: 'name', label: 'Account', type: 'text' }, ...cols.map(([key, label]) => ({ key, label, type: 'money' as const }))],
+        rows, totals: { name: 'Total', ...Object.fromEntries(cols.map(([key]) => [key, sum(rows, key)])) }
+      }
+    }
+    case 'account_book': {
+      const rows = all<Record<string, number | string>>(`${ENTRY_SQL} AND e.date BETWEEN ? AND ? ORDER BY e.date, e.id`, from, to)
+        .map((r) => ({ date: r['date'], account: r['account'], what: r['what'], ref: r['ref'] ?? '', money_in: Math.max(0, Number(r['amount'])) || null, money_out: Math.max(0, -Number(r['amount'])) || null }))
+      return {
+        ...base,
+        columns: [{ key: 'date', label: 'Date', type: 'date' }, { key: 'account', label: 'Account', type: 'text' }, { key: 'what', label: 'What', type: 'text' },
+          { key: 'ref', label: 'Details', type: 'text' }, { key: 'money_in', label: 'Money in', type: 'money' }, { key: 'money_out', label: 'Money out', type: 'money' }],
+        rows, totals: { date: 'Total', money_in: sum(rows, 'money_in'), money_out: sum(rows, 'money_out') }
       }
     }
     case 'sales_by_user': {
@@ -247,12 +302,14 @@ export function runReport(a: { id: ReportId } & DateRange): ReportResult {
     }
     case 'expenses': {
       const rows = all<Record<string, number | string>>(`
-        SELECT e.date, c.name AS category, e.paid_to, e.method, e.amount, e.note FROM expenses e JOIN categories c ON c.id = e.category_id
+        SELECT e.date, c.name AS category, e.paid_to,
+               (SELECT group_concat(ac.name, ' + ') FROM account_entries x JOIN accounts ac ON ac.id = x.account_id WHERE x.source = 'expense' AND x.source_id = e.id) AS method,
+               e.amount, e.note FROM expenses e JOIN categories c ON c.id = e.category_id
          WHERE e.voided_at IS NULL AND e.date BETWEEN ? AND ? ORDER BY e.date, e.id`, from, to)
       return {
         ...base,
         columns: [{ key: 'date', label: 'Date', type: 'date' }, { key: 'category', label: 'Category', type: 'text' }, { key: 'paid_to', label: 'Paid to', type: 'text' },
-          { key: 'method', label: 'Paid by', type: 'text' }, { key: 'amount', label: 'Amount', type: 'money' }, { key: 'note', label: 'Note', type: 'text' }],
+          { key: 'method', label: 'Paid from', type: 'text' }, { key: 'amount', label: 'Amount', type: 'money' }, { key: 'note', label: 'Note', type: 'text' }],
         rows, totals: { date: 'Total', amount: sum(rows, 'amount') }
       }
     }

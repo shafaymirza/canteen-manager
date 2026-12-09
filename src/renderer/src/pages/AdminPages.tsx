@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { DatabaseBackup, FolderOpen, KeyRound, Pencil, Plus, RotateCcw, Save } from 'lucide-react'
+import { DatabaseBackup, FolderOpen, KeyRound, Pencil, Plus, Printer, RotateCcw, Save } from 'lucide-react'
 import { PASSWORD_MIN_LENGTH, type RoleRow, type UserRow } from '@shared/api'
 import { OWNER_ROLE, PERMISSIONS, type Permission } from '@shared/permissions'
 import { SETTINGS, type SettingsMap } from '@shared/settings'
@@ -139,29 +139,41 @@ export function SettingsPage() {
   const [notice, setNotice] = useState<string | null>(null)
   const { busy, error, run } = useAction()
   useEffect(() => { if (loaded.data) setF(loaded.data) }, [loaded.data])
-  const groups = [...new Set(SETTINGS.map((s) => s.group))]
-  const save = () => void run(async () => {
-    const saved = await api('settings.update', f)
-    setF(saved)
+  const printers = useLoad(() => api('printers.list'), [])
+  // Backup settings are on the Backups tab.
+  const shown = SETTINGS.filter((s) => s.group !== 'Backups')
+  const groups = [...new Set(shown.map((s) => s.group))]
+  const store = async () => {
+    setNotice(null)
+    setF(await api('settings.update', Object.fromEntries(shown.map((s) => [s.key, f[s.key]]))))
     reloadSettings()
-    setNotice('Settings saved')
-  })
+  }
+  const save = () => void run(async () => { await store(); setNotice('Settings saved') })
+  const testPrint = () => void run(async () => { await store(); await api('printers.test') })
   return (
     <div className="mx-auto max-w-4xl">
-      <PageHeader title="Settings" subtitle="Your canteen's details, receipts and how the counter works." actions={<Button onClick={save} disabled={busy}><Save size={16} />Save settings</Button>} />
+      <PageHeader title="Settings" subtitle="Your canteen's details, receipts and how the counter works." actions={<Button onClick={save} disabled={busy || !loaded.data}><Save size={16} />Save settings</Button>} />
       <Notice message={notice} />
       <ErrorBox message={error ?? loaded.error} />
       <div className="mt-3 space-y-5">
         {groups.map((g) => (
           <Card key={g} className="p-5">
-            <h2 className="mb-4 font-semibold">{g}</h2>
+            <div className="mb-4 flex items-center justify-between"><h2 className="font-semibold">{g}</h2>
+              {g === 'Receipt' && <Button variant="secondary" onClick={testPrint} disabled={busy || !loaded.data}><Printer size={16} />Print a test bill</Button>}
+            </div>
             <div className="grid gap-4 md:grid-cols-2">
-              {SETTINGS.filter((s) => s.group === g).map((s) => {
+              {shown.filter((s) => s.group === g).map((s) => {
                 const v = f[s.key]
                 if (s.type === 'bool') return <div key={s.key} className="md:col-span-2"><Toggle checked={!!v} onChange={(x) => setF({ ...f, [s.key]: x })} label={s.label} hint={s.hint} /></div>
                 return (
                   <Field key={s.key} label={s.label} hint={s.hint}>
-                    {s.type === 'select' ? (
+                    {s.type === 'printer' ? (
+                      <Select value={String(v ?? '')} onChange={(e) => setF({ ...f, [s.key]: e.target.value })}>
+                        <option value="">Windows default printer</option>
+                        {printers.data?.map((p) => <option key={p.name} value={p.name}>{p.label}</option>)}
+                        {!!v && printers.data && !printers.data.some((p) => p.name === v) && <option value={String(v)}>{String(v)} (not connected)</option>}
+                      </Select>
+                    ) : s.type === 'select' ? (
                       <Select value={String(v ?? '')} onChange={(e) => setF({ ...f, [s.key]: e.target.value })}>{s.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</Select>
                     ) : s.type === 'textarea' ? (
                       <textarea value={String(v ?? '')} onChange={(e) => setF({ ...f, [s.key]: e.target.value })} rows={2} className="w-full rounded-md border border-stone-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none" />
@@ -187,6 +199,10 @@ export function BackupsPage() {
   const [notice, setNotice] = useState<string | null>(null)
   const [restore, setRestore] = useState<string | null>(null)
   const { busy, error, run } = useAction()
+  const settings = useLoad(() => api('settings.all'), [])
+  const [keepDays, setKeepDays] = useState('')
+  useEffect(() => { if (settings.data) setKeepDays(String(settings.data['backup.keep_days'])) }, [settings.data])
+  const saveKeepDays = () => void run(async () => { await api('settings.update', { 'backup.keep_days': Number(keepDays) }); setNotice('Saved') })
   const chooseFolder = () => void run(async () => {
     const folder = await api('backup.chooseFolder')
     if (!folder) return
@@ -211,6 +227,10 @@ export function BackupsPage() {
               <div className="mt-2 text-stone-500">Last backup: <span className="text-stone-800">{formatDateTime(info.data.lastBackupAt)}</span></div>
             </div>
             <Button variant="secondary" onClick={chooseFolder}>Change folder…</Button>
+          </div>
+          <div className="mt-4 flex items-end gap-2">
+            <Field label="Keep backups for how many days"><Input type="number" min={3} max={3650} value={keepDays} onChange={(e) => setKeepDays(e.target.value)} className="w-28" /></Field>
+            <Button variant="secondary" onClick={saveKeepDays} disabled={busy}>Save</Button>
           </div>
           <p className="mt-3 rounded bg-amber-50 p-3 text-xs text-amber-900">Tip: once a week, copy the newest backup to a USB drive or another computer. If this laptop is lost or broken, that copy is your data.</p>
         </Card>

@@ -1,4 +1,4 @@
-import { AlertTriangle, Banknote, BookUser, Receipt, RefreshCw, ShoppingCart, TrendingUp, Truck, Wallet } from 'lucide-react'
+import { AlertTriangle, BookUser, Landmark, Receipt, RefreshCw, TrendingUp, Truck, Wallet } from 'lucide-react'
 import { api } from '../lib/api'
 import { useLoad } from '../lib/hooks'
 import { formatDay, formatQty, formatRs } from '../lib/numbers'
@@ -15,18 +15,15 @@ export function DashboardPage({ go }: { go: (p: PageId) => void }) {
   return (
     <div className="mx-auto max-w-7xl">
       <PageHeader title="Dashboard" subtitle={d ? `Today, ${formatDay(d.today)}` : undefined}
-        actions={<>
-          <Button variant="secondary" onClick={reload} disabled={loading}><RefreshCw size={16} />Refresh</Button>
-          {can(user, 'pos.sell') && <Button onClick={() => go('pos')}><ShoppingCart size={16} />New sale</Button>}
-        </>} />
+        actions={<Button variant="secondary" onClick={reload} disabled={loading}><RefreshCw size={16} />Refresh</Button>} />
       <ErrorBox message={error} />
       {d && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <Stat label="Sales today" value={formatRs(d.salesToday)} hint={`${d.billsToday} bills`} tone="brand" icon={<Receipt size={13} />} />
             <Stat label="Profit today" value={formatRs(d.profitToday)} hint="Sales minus cost of items" tone={d.profitToday >= 0 ? 'green' : 'red'} icon={<TrendingUp size={13} />} />
-            <Stat label="Cash in today" value={formatRs(d.cashInToday)} hint={`Cash out ${formatRs(d.cashOutToday)}`} icon={<Banknote size={13} />} />
-            <Stat label="Cash in hand change" value={formatRs(d.cashInToday - d.cashOutToday)} hint="Cash in minus cash out today" tone={d.cashInToday - d.cashOutToday >= 0 ? undefined : 'red'} icon={<Wallet size={13} />} />
+            <Stat label="Cash in hand" value={formatRs(d.cashBalance)} hint={`Today: in ${formatRs(d.cashInToday)}, out ${formatRs(d.cashOutToday)}`} tone={d.cashBalance < 0 ? 'red' : undefined} icon={<Wallet size={13} />} />
+            <Stat label="In banks" value={formatRs(d.bankBalance)} hint={`Today: in ${formatRs(d.bankInToday)}, out ${formatRs(d.bankOutToday)}`} tone={d.bankBalance < 0 ? 'red' : undefined} icon={<Landmark size={13} />} />
             <Stat label="Sales this month" value={formatRs(d.salesMonth)} icon={<Receipt size={13} />} />
             <Stat label="Net profit this month" value={formatRs(d.profitMonth)} hint="After wastage and expenses" tone={d.profitMonth >= 0 ? 'green' : 'red'} icon={<TrendingUp size={13} />} />
             <Stat label="Customers owe us" value={formatRs(d.customerDue)} hint="Khata total" tone={d.customerDue > 0 ? 'amber' : undefined} icon={<BookUser size={13} />} />

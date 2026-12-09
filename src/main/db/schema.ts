@@ -216,14 +216,74 @@ const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL
   );
   CREATE INDEX payments_party ON payments(party_type, party_id);
+  `,
+  /* 2: cash & bank accounts; every payment says which account(s) it went through */ `
+  CREATE TABLE accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    kind TEXT NOT NULL CHECK (kind IN ('cash', 'bank')),
+    account_no TEXT NOT NULL DEFAULT '',
+    opening_balance INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX accounts_one_cash ON accounts(kind) WHERE kind = 'cash';
+  INSERT INTO accounts (name, kind, created_at) VALUES ('Cash', 'cash', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+  -- Older records only said "card" or "bank", not which bank.
+  INSERT INTO accounts (name, kind, created_at)
+    SELECT 'Bank (older records)', 'bank', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE EXISTS (SELECT 1 FROM sales WHERE payment_method = 'card') OR EXISTS (SELECT 1 FROM payments WHERE method = 'bank') OR EXISTS (SELECT 1 FROM expenses WHERE method = 'bank');
+
+  CREATE TABLE account_transfers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT NOT NULL,
+    from_id INTEGER REFERENCES accounts(id),
+    to_id INTEGER REFERENCES accounts(id),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    note TEXT NOT NULL DEFAULT '',
+    voided_at TEXT, void_reason TEXT,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL
+  );
+  -- Every change to the money in an account (+ in, - out). Balance = opening_balance + SUM(amount) of entries that are not voided.
+  CREATE TABLE account_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    date TEXT NOT NULL,
+    amount INTEGER NOT NULL CHECK (amount <> 0),
+    source TEXT NOT NULL CHECK (source IN ('sale', 'purchase', 'payment', 'expense', 'transfer')),
+    source_id INTEGER NOT NULL,
+    voided INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX entries_account ON account_entries(account_id, date, id);
+  CREATE INDEX entries_source ON account_entries(source, source_id);
+
+  INSERT INTO account_entries (account_id, date, amount, source, source_id, voided)
+    SELECT (SELECT id FROM accounts WHERE kind = CASE payment_method WHEN 'card' THEN 'bank' ELSE 'cash' END), date, paid, 'sale', id, voided_at IS NOT NULL FROM sales WHERE paid > 0;
+  INSERT INTO account_entries (account_id, date, amount, source, source_id, voided)
+    SELECT (SELECT id FROM accounts WHERE kind = 'cash'), date, -paid, 'purchase', id, voided_at IS NOT NULL FROM purchases WHERE paid > 0;
+  INSERT INTO account_entries (account_id, date, amount, source, source_id, voided)
+    SELECT (SELECT id FROM accounts WHERE kind = CASE method WHEN 'bank' THEN 'bank' ELSE 'cash' END), date,
+           CASE party_type WHEN 'customer' THEN amount ELSE -amount END, 'payment', id, voided_at IS NOT NULL FROM payments;
+  INSERT INTO account_entries (account_id, date, amount, source, source_id, voided)
+    SELECT (SELECT id FROM accounts WHERE kind = CASE method WHEN 'bank' THEN 'bank' ELSE 'cash' END), date, -amount, 'expense', id, voided_at IS NOT NULL FROM expenses;
+
+  ALTER TABLE sales DROP COLUMN payment_method;
+  ALTER TABLE payments DROP COLUMN method;
+  ALTER TABLE expenses DROP COLUMN method;
+
+  UPDATE settings SET value = '"bank"' WHERE key = 'sales.default_payment' AND value = '"card"';
+  DELETE FROM settings WHERE key = 'receipt.auto_print';
+  INSERT OR IGNORE INTO role_permissions (role_id, permission) SELECT role_id, 'accounts.manage' FROM role_permissions WHERE permission = 'reports.view';
   `
 ]
 
 export const LATEST_VERSION = MIGRATIONS.length
 
-export function runMigrations(db: Database.Database): void {
+/** `upTo` is for the self-test, which upgrades a database of an earlier version. */
+export function runMigrations(db: Database.Database, upTo = MIGRATIONS.length): void {
   const current = db.pragma('user_version', { simple: true }) as number
-  for (let v = current; v < MIGRATIONS.length; v++) {
+  for (let v = current; v < upTo; v++) {
     db.transaction(() => {
       db.exec(MIGRATIONS[v])
       db.pragma(`user_version = ${v + 1}`)

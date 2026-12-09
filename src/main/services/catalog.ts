@@ -1,6 +1,6 @@
 import { QTY_SCALE, type Category, type CategoryKind, type Item, type ItemInput, type RecipeLine, type Unit } from '@shared/api'
 import { audit, getDb, nowIso, tx } from '../db/database'
-import { assert, idOrNull, int, money, text } from './core'
+import { assert, idOrNull, int, money, nameText, text } from './core'
 
 // ---------------------------------------------------------------- units
 
@@ -10,8 +10,10 @@ export function listUnits(): Unit[] {
 }
 
 export function saveUnit(actor: number, a: { id?: number; name: string; short: string; allowDecimal: boolean; isActive: boolean }): Unit {
-  const name = text(a.name, 'Unit name', 40)
-  const short = text(a.short, 'Short name', 10)
+  const name = nameText(a.name, 'Unit name', 40)
+  const short = nameText(a.short, 'Short name', 10)
+  const clash = getDb().prepare('SELECT name FROM units WHERE short = ? COLLATE NOCASE AND id <> ?').get(short, a.id ?? 0) as { name: string } | undefined
+  assert(!clash, `The unit ${clash?.name} already uses "${short}"`)
   assert(!getDb().prepare('SELECT 1 FROM units WHERE name = ? AND id <> ?').get(name, a.id ?? 0), 'A unit with that name already exists')
   const id = tx(() => {
     if (a.id) {
@@ -36,7 +38,7 @@ export function listCategories(kind?: CategoryKind): Category[] {
 }
 
 export function saveCategory(actor: number, a: { id?: number; name: string; kind: CategoryKind; color: string; sort: number; isActive: boolean }): Category {
-  const name = text(a.name, 'Category name', 60)
+  const name = nameText(a.name, 'Category name', 60)
   assert(a.kind === 'item' || a.kind === 'expense', 'Choose a category type')
   const color = /^#[0-9a-fA-F]{6}$/.test(a.color ?? '') ? a.color : '#64748b'
   const sort = Number.isInteger(a.sort) ? a.sort : 0
@@ -99,7 +101,7 @@ export function getItem(id: number): Item {
 }
 
 export function saveItem(actor: number, a: ItemInput): Item {
-  const name = text(a.name, 'Item name', 100)
+  const name = nameText(a.name, 'Item name', 100)
   assert(['ingredient', 'ready', 'dish'].includes(a.kind), 'Choose what kind of item this is')
   const unit = getDb().prepare('SELECT id, allow_decimal FROM units WHERE id = ?').get(a.unitId) as { id: number; allow_decimal: number } | undefined
   assert(unit, 'Choose a unit')
@@ -110,7 +112,7 @@ export function saveItem(actor: number, a: ItemInput): Item {
   const reorder = int(a.reorderLevel ?? 0, 'Reorder level', { min: 0 })
   const code = text(a.code ?? '', 'Code', 20, false) || null
   assert(!getDb().prepare('SELECT 1 FROM items WHERE name = ? AND id <> ?').get(name, a.id ?? 0), 'An item with that name already exists')
-  if (code) assert(!getDb().prepare('SELECT 1 FROM items WHERE code = ? AND id <> ?').get(code, a.id ?? 0), 'Another item already uses that code')
+  if (code) assert(!getDb().prepare('SELECT 1 FROM items WHERE code = ? COLLATE NOCASE AND id <> ?').get(code, a.id ?? 0), 'Another item already uses that code')
 
   const recipe = a.kind === 'dish' ? (a.recipe ?? []) : []
   const seen = new Set<number>()

@@ -3,7 +3,7 @@ import { Pencil, Percent, Plus, Trash2 } from 'lucide-react'
 import { ITEM_KINDS, type Item, type ItemKind } from '@shared/api'
 import { api } from '../lib/api'
 import { useAction, useLoad } from '../lib/hooks'
-import { formatPct, formatQty, formatRs } from '../lib/numbers'
+import { formatPct, formatRs } from '../lib/numbers'
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, Notice, PageHeader, Select, Td, Th } from '../components/ui'
 import { Empty, SearchBox, Toggle } from '../components/common'
 import { ItemSelect, MoneyInput, QtyInput } from '../components/pickers'
@@ -44,7 +44,7 @@ export function ItemsPage() {
       <ErrorBox message={items.error} />
       <Card className="mt-3">
         <table className="w-full">
-          <thead className="bg-stone-50"><tr><Th>Item</Th><Th>Kind</Th><Th>Category</Th><Th className="text-right">Sale price</Th><Th className="text-right">Cost</Th><Th className="text-right">Margin</Th><Th className="text-right">Stock</Th><Th /></tr></thead>
+          <thead className="bg-stone-50"><tr><Th>Item</Th><Th>Kind</Th><Th>Category</Th><Th className="text-right">Sale price</Th><Th className="text-right">Cost</Th><Th className="text-right">Margin</Th><Th /></tr></thead>
           <tbody className="divide-y divide-stone-100">
             {rows.map((i) => {
               const margin = i.kind !== 'ingredient' && i.salePrice > 0 ? (i.salePrice - i.unitCost) / i.salePrice : null
@@ -61,7 +61,6 @@ export function ItemsPage() {
                   <Td className="text-right tabular-nums">{i.kind === 'ingredient' ? '—' : formatRs(i.salePrice)}</Td>
                   <Td className="text-right tabular-nums text-stone-600">{formatRs(i.unitCost)}<span className="text-xs text-stone-400">/{i.unitShort}</span></Td>
                   <Td className={`text-right tabular-nums ${margin !== null && margin < 0.2 ? 'text-red-600' : 'text-stone-600'}`}>{margin === null ? '—' : formatPct(margin)}</Td>
-                  <Td className="text-right tabular-nums">{i.stock === null ? <span className="text-xs text-stone-400">from recipe</span> : `${formatQty(i.stock)} ${i.unitShort}`}</Td>
                   <Td className="text-right"><Button variant="ghost" className="px-2 py-1" onClick={() => setEditing(i)}><Pencil size={15} />Edit</Button></Td>
                 </tr>
               )

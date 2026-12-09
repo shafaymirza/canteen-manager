@@ -9,6 +9,9 @@ import { getDb } from '../db/database'
 /** An error whose message is safe and meant to be shown to the user. */
 export class AppError extends Error {}
 
+/** "This looks already entered." The screen shows it, and saving again with `allowDuplicate` goes ahead. */
+export class DuplicateError extends AppError {}
+
 export function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new AppError(message)
 }
@@ -19,6 +22,9 @@ export const text = (v: unknown, label: string, max = 200, required = true): str
   assert(s.length <= max, `${label} is too long (at most ${max} characters)`)
   return s
 }
+
+/** A name: like text, with runs of spaces made one, so "Tea  Cup" and "Tea Cup" cannot both exist. */
+export const nameText = (v: unknown, label: string, max = 100): string => text(typeof v === 'string' ? v.replace(/\s+/g, ' ') : v, label, max)
 
 export const int = (v: unknown, label: string, opts: { min?: number; max?: number } = {}): number => {
   assert(typeof v === 'number' && Number.isInteger(v), `${label} must be a whole number`)

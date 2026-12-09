@@ -1,4 +1,4 @@
-import { PAYMENT_METHODS, type ReportResult, type Sale } from '@shared/api'
+import type { ReportResult, Sale } from '@shared/api'
 import { DEVELOPER_CREDIT } from '@shared/brand'
 import { csvCell, formatCell, formatDateTime, formatQty, formatRs, rupees } from '@shared/format'
 import type { SettingsMap } from '@shared/settings'
@@ -7,7 +7,7 @@ const esc = (s: unknown): string =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
 const page = (title: string, css: string, body: string): string =>
-  `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${css}</style></head><body>${body}</body></html>`
+  `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${esc(title)}</title><style>${css}</style></head><body>${body}</body></html>`
 
 // ---------------------------------------------------------------- receipt
 
@@ -29,7 +29,7 @@ export function receiptHtml(sale: Sale, s: SettingsMap): string {
     td.n { text-align: right; white-space: nowrap; padding-left: 4px; }
     .tot td { font-size: ${small ? 12 : 14}px; font-weight: 700; padding-top: 3px; }
     .void { border: 2px solid #000; text-align: center; font-weight: 700; padding: 3px; margin: 4px 0; }`
-  const method = PAYMENT_METHODS.find((m) => m.value === sale.paymentMethod)?.label ?? sale.paymentMethod
+  const due = sale.total - sale.paid
   const lines = sale.lines.map((l) => `
     <tr><td colspan="2">${esc(l.name)}</td></tr>
     <tr><td class="muted">&nbsp;&nbsp;${formatQty(l.qty)} × ${rupees(l.price)}</td><td class="n">${rupees(l.amount)}</td></tr>`).join('')
@@ -46,20 +46,30 @@ export function receiptHtml(sale: Sale, s: SettingsMap): string {
     ${sale.voidedAt ? `<div class="void">VOID — ${esc(sale.voidReason)}</div>` : ''}
     <hr><table>${lines}</table><hr>
     <table>
-      ${row('Subtotal', rupees(sale.subtotal))}
+      ${sale.subtotal !== sale.total ? row('Subtotal', rupees(sale.subtotal)) : ''}
       ${sale.discount ? row('Discount', `−${rupees(sale.discount)}`) : ''}
       ${sale.tax ? row('Tax', rupees(sale.tax)) : ''}
       ${row('TOTAL', formatRs(sale.total), 'tot')}
-      ${row('Payment', esc(method))}
-      ${sale.paymentMethod === 'cash' && sale.received > 0 ? row('Cash received', rupees(sale.received)) + row('Change', rupees(sale.change)) : ''}
-      ${sale.paymentMethod === 'credit' ? row('Paid now', rupees(sale.paid)) + row('Added to khata', rupees(sale.total - sale.paid)) : ''}
+      ${sale.payments.map((p) => row(`Paid: ${esc(p.accountName)}`, rupees(p.amount))).join('')}
+      ${sale.received > 0 ? row('Cash received', rupees(sale.received)) + row('Change', rupees(sale.change)) : ''}
+      ${due > 0 ? row('Added to khata', rupees(due), 'b') : ''}
     </table>
     ${sale.note ? `<hr><div class="muted">${esc(sale.note)}</div>` : ''}
     <hr>
     ${s['receipt.footer'] ? `<div class="c">${esc(s['receipt.footer']).replace(/\n/g, '<br>')}</div>` : ''}
-    <div class="c muted" style="margin-top:4px;font-size:8px">${esc(DEVELOPER_CREDIT)}</div>
+    <div class="c muted" style="margin-top:4px;font-size:8px">${DEVELOPER_CREDIT.split(' | ').map((x) => `<span style="white-space:nowrap">${esc(x)}</span>`).join(' | ')}</div>
   </div>`
   return page(`Bill ${sale.no}`, css, body)
+}
+
+/** A made-up bill, to try out the printer. */
+export function testReceiptHtml(s: SettingsMap): string {
+  const line = (name: string, qty: number, price: number) => ({ itemId: 0, name, unitShort: '', qty: qty * 1000, price, amount: qty * price, cost: 0 })
+  return receiptHtml({
+    id: 0, no: 0, date: '', at: new Date().toISOString(), customerId: null, customerName: null, subtotal: 32000, discount: 0, tax: 0, total: 32000,
+    payments: [{ accountId: 0, accountName: 'Cash', kind: 'cash', amount: 32000 }], paid: 32000, received: 50000, change: 18000, note: 'TEST PRINT — not a real bill', cost: 0,
+    voidedAt: null, voidReason: null, createdBy: null, lines: [line('Tea (cup)', 2, 6000), line('Samosa', 4, 5000)]
+  }, s)
 }
 
 // ---------------------------------------------------------------- report

@@ -69,7 +69,7 @@ export function Notice({ message }: { message: string | null }) {
 export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'green' | 'red' | 'amber'; children: ReactNode }) {
   const tones = {
     neutral: 'bg-stone-100 text-stone-700',
-    green: 'bg-brand-50 text-brand-700',
+    green: 'bg-emerald-50 text-emerald-700',
     red: 'bg-red-50 text-red-700',
     amber: 'bg-amber-50 text-amber-800'
   }
@@ -108,13 +108,12 @@ export function Modal({
     }
   }, [])
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4">
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
         className={cx('max-h-[90vh] w-full overflow-y-auto rounded-lg bg-white shadow-xl', width)}
-        onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3">
           <h2 className="font-semibold">{title}</h2>

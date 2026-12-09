@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Ban, Pencil, Printer } from 'lucide-react'
-import { PAYMENT_METHODS, type Sale } from '@shared/api'
+import { paymentLabel, type Sale } from '@shared/api'
 import { api, errorMessage } from '../lib/api'
 import { useLoad } from '../lib/hooks'
 import { formatDateTime, formatQty, formatRs } from '../lib/numbers'
@@ -8,8 +8,6 @@ import { can, useSession } from '../lib/session'
 import { Badge, Button, Card, ErrorBox, Modal, PageHeader, Td, Th } from '../components/ui'
 import { DateRangeFilter, Empty, lastDays, SearchBox, Stat, VoidDialog } from '../components/common'
 import { PosPage } from './PosPage'
-
-const methodLabel = (m: string) => PAYMENT_METHODS.find((x) => x.value === m)?.label ?? m
 
 export function SalesPage() {
   const { user } = useSession()
@@ -22,10 +20,14 @@ export function SalesPage() {
   const [error, setError] = useState<string | null>(null)
 
   const show = async (id: number) => {
+    setError(null)
     try { setOpen(await api('sales.get', { id })) } catch (e) { setError(errorMessage(e)) }
   }
   const live = (list.data ?? []).filter((s) => !s.voidedAt)
   const total = live.reduce((s, x) => s + x.total, 0)
+  const got = (kind: 'cash' | 'bank') => live.reduce((s, x) => s + x.payments.filter((p) => p.kind === kind).reduce((t, p) => t + p.amount, 0), 0)
+  const voided = (list.data ?? []).length - live.length
+  const print = (id: number) => { setError(null); api('sales.print', { id }).catch((e) => setError(errorMessage(e))) }
 
   return (
     <div className="mx-auto max-w-7xl">
@@ -34,10 +36,12 @@ export function SalesPage() {
         <DateRangeFilter value={range} onChange={setRange} />
         <SearchBox value={search} onChange={setSearch} placeholder="Bill no., customer or item" />
       </div>
-      <div className="mb-4 grid grid-cols-3 gap-4">
-        <Stat label="Bills" value={String(live.length)} />
+      <div className="mb-4 grid grid-cols-5 gap-4">
+        <Stat label="Bills" value={String(live.length)} hint={voided ? `${voided} voided` : undefined} />
         <Stat label="Total sales" value={formatRs(total)} tone="brand" />
-        <Stat label="Voided bills" value={String((list.data ?? []).length - live.length)} tone={(list.data ?? []).length - live.length ? 'red' : undefined} />
+        <Stat label="Paid in cash" value={formatRs(got('cash'))} />
+        <Stat label="Paid by bank" value={formatRs(got('bank'))} />
+        <Stat label="On khata" value={formatRs(live.reduce((s, x) => s + x.total - x.paid, 0))} tone="amber" />
       </div>
       <ErrorBox message={list.error ?? error} />
       <Card>
@@ -50,7 +54,7 @@ export function SalesPage() {
                 <Td>{formatDateTime(s.at)}</Td>
                 <Td>{s.customerName ?? <span className="text-stone-400">Walk-in</span>}</Td>
                 <Td className="text-right">{s.itemCount}</Td>
-                <Td>{methodLabel(s.paymentMethod)}{s.paymentMethod === 'credit' && s.paid < s.total && <Badge tone="amber">on khata</Badge>}</Td>
+                <Td className={s.paid < s.total && !s.voidedAt ? 'text-amber-700' : ''}>{paymentLabel(s.payments, s.total - s.paid, formatRs)}</Td>
                 <Td className="text-right font-medium tabular-nums">{formatRs(s.total)}</Td>
                 <Td className="text-stone-500">{s.createdBy}</Td>
                 <Td>{s.voidedAt && <Badge tone="red">Void</Badge>}</Td>
@@ -66,7 +70,7 @@ export function SalesPage() {
           <div className="space-y-4 text-sm">
             <div className="flex flex-wrap gap-x-6 gap-y-1 text-stone-600">
               <span>{formatDateTime(open.at)}</span><span>{open.customerName ?? 'Walk-in customer'}</span>
-              <span>{methodLabel(open.paymentMethod)}</span><span>By {open.createdBy}</span>
+              <span>{paymentLabel(open.payments, open.total - open.paid, formatRs)}</span><span>By {open.createdBy}</span>
             </div>
             {open.voidedAt && <ErrorBox message={`Voided ${formatDateTime(open.voidedAt)}: ${open.voidReason}`} />}
             <table className="w-full">
@@ -80,12 +84,14 @@ export function SalesPage() {
               {open.discount > 0 && <div className="flex justify-between"><dt>Discount</dt><dd>− {formatRs(open.discount)}</dd></div>}
               {open.tax > 0 && <div className="flex justify-between"><dt>Tax</dt><dd>{formatRs(open.tax)}</dd></div>}
               <div className="flex justify-between text-base font-bold"><dt>Total</dt><dd>{formatRs(open.total)}</dd></div>
-              {open.paymentMethod === 'credit' && <div className="flex justify-between text-amber-700"><dt>On khata</dt><dd>{formatRs(open.total - open.paid)}</dd></div>}
+              {open.payments.map((p) => <div key={p.accountId} className="flex justify-between text-stone-600"><dt>Paid: {p.accountName}</dt><dd>{formatRs(p.amount)}</dd></div>)}
+              {open.paid < open.total && <div className="flex justify-between text-amber-700"><dt>On khata</dt><dd>{formatRs(open.total - open.paid)}</dd></div>}
               {can(user, 'reports.view') && <div className="flex justify-between text-stone-500"><dt>Cost / profit</dt><dd>{formatRs(open.cost)} / {formatRs(open.subtotal - open.discount - open.cost)}</dd></div>}
             </dl>
             {open.note && <p className="text-stone-600">Note: {open.note}</p>}
+            <ErrorBox message={error} />
             <div className="flex justify-end gap-2 border-t border-stone-200 pt-4">
-              <Button variant="secondary" onClick={() => api('sales.print', { id: open.id }).catch((e) => setError(errorMessage(e)))}><Printer size={16} />Print</Button>
+              <Button variant="secondary" onClick={() => print(open.id)}><Printer size={16} />Print</Button>
               {!open.voidedAt && can(user, 'sales.edit') && <>
                 <Button variant="secondary" onClick={() => { setEditing(open); setOpen(null) }}><Pencil size={16} />Edit</Button>
                 <Button variant="danger" onClick={() => { setVoiding(open); setOpen(null) }}><Ban size={16} />Void</Button>
@@ -96,7 +102,7 @@ export function SalesPage() {
       )}
       {editing && (
         <Modal title={`Edit bill #${editing.no}`} onClose={() => setEditing(null)} width="max-w-[1200px]">
-          <div className="-m-5 h-[78vh]"><PosPage editSale={editing} onDone={() => { setEditing(null); list.reload() }} /></div>
+          <div className="-m-5 h-[78vh]"><PosPage editSale={editing} onDone={(printId) => { setEditing(null); list.reload(); if (printId) print(printId) }} /></div>
         </Modal>
       )}
       {voiding && (

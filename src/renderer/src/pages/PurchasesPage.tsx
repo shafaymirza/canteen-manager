@@ -1,18 +1,21 @@
 import { useState, type FormEvent } from 'react'
 import { Ban, Pencil, Plus, Trash2 } from 'lucide-react'
-import type { Purchase } from '@shared/api'
+import { paymentLabel, type AccountOption, type Purchase } from '@shared/api'
 import { api } from '../lib/api'
 import { useAction, useLoad } from '../lib/hooks'
 import { formatDay, formatQty, formatRs, today } from '../lib/numbers'
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, PageHeader, Select, Td, Th } from '../components/ui'
 import { DateRangeFilter, Empty, lastDays, Stat, VoidDialog } from '../components/common'
 import { ItemSelect, MoneyInput, QtyInput } from '../components/pickers'
+import { PayPicker } from '../components/pay'
+import { newPay, payFrom, payParts } from '../lib/pay'
 
 export function PurchasesPage() {
   const [range, setRange] = useState(lastDays(30))
   const [supplierId, setSupplierId] = useState<number | ''>('')
   const list = useLoad(() => api('purchases.list', { ...range, supplierId: supplierId || undefined }), [range.from, range.to, supplierId])
   const suppliers = useLoad(() => api('suppliers.list', { includeInactive: true }), [])
+  const accounts = useLoad(() => api('accounts.options'), [])
   const [editing, setEditing] = useState<Purchase | 'new' | null>(null)
   const [voiding, setVoiding] = useState<Purchase | null>(null)
   const live = (list.data ?? []).filter((p) => !p.voidedAt)
@@ -42,10 +45,10 @@ export function PurchasesPage() {
               <tr key={p.id} className={p.voidedAt ? 'text-stone-400' : ''}>
                 <Td className="font-semibold">#{p.no}</Td>
                 <Td>{formatDay(p.date)}</Td>
-                <Td>{p.supplierName ?? <span className="text-stone-400">Cash purchase</span>}{p.billNo && <span className="ml-1 text-xs text-stone-400">bill {p.billNo}</span>}</Td>
+                <Td>{p.supplierName ?? <span className="text-stone-400">No supplier</span>}{p.billNo && <span className="ml-1 text-xs text-stone-400">bill {p.billNo}</span>}</Td>
                 <Td className="max-w-md truncate text-stone-600">{p.lines.map((l) => `${l.itemName} ${formatQty(l.qty)}${l.unitShort}`).join(', ')}</Td>
                 <Td className="text-right font-medium tabular-nums">{formatRs(p.total)}</Td>
-                <Td className="text-right tabular-nums">{p.paid < p.total ? <span className="text-amber-700">{formatRs(p.paid)}</span> : formatRs(p.paid)}</Td>
+                <Td className="text-right tabular-nums">{p.paid < p.total ? <span className="text-amber-700">{formatRs(p.paid)}</span> : formatRs(p.paid)}{p.payments.length > 0 && <div className="text-xs text-stone-500">{paymentLabel(p.payments, 0, formatRs)}</div>}</Td>
                 <Td className="whitespace-nowrap text-right">
                   {p.voidedAt ? <Badge tone="red">Void: {p.voidReason}</Badge> : <>
                     <Button variant="ghost" className="px-2 py-1" onClick={() => setEditing(p)} aria-label="Edit"><Pencil size={15} /></Button>
@@ -58,7 +61,7 @@ export function PurchasesPage() {
         </table>
         {list.data && !list.data.length && <Empty>No purchases in this period.</Empty>}
       </Card>
-      {editing && <PurchaseDialog purchase={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); list.reload() }} />}
+      {editing && accounts.data && <PurchaseDialog accounts={accounts.data} purchase={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); list.reload() }} />}
       {voiding && <VoidDialog title={`Void purchase #${voiding.no}`} description="Its stock is taken back out and it no longer counts in the supplier's balance."
         onClose={() => setVoiding(null)} onConfirm={async (reason) => { await api('purchases.void', { id: voiding.id, reason }); setVoiding(null); list.reload() }} />}
     </div>
@@ -67,9 +70,9 @@ export function PurchasesPage() {
 
 type Line = { itemId: number | null; qty: number | null; unitCost: number | null }
 
-function PurchaseDialog({ purchase, onClose, onSaved }: { purchase: Purchase | null; onClose: () => void; onSaved: () => void }) {
+function PurchaseDialog({ purchase, accounts, onClose, onSaved }: { purchase: Purchase | null; accounts: AccountOption[]; onClose: () => void; onSaved: () => void }) {
   const items = useLoad(() => api('items.list', { includeInactive: !!purchase }), [])
-  const suppliers = useLoad(() => api('suppliers.list'), [])
+  const suppliers = useLoad(() => api('suppliers.list', { includeInactive: !!purchase }), [])
   const [date, setDate] = useState(purchase?.date ?? today())
   const [supplierId, setSupplierId] = useState<number | null>(purchase?.supplierId ?? null)
   const [billNo, setBillNo] = useState(purchase?.billNo ?? '')
@@ -77,9 +80,11 @@ function PurchaseDialog({ purchase, onClose, onSaved }: { purchase: Purchase | n
   const [lines, setLines] = useState<Line[]>(purchase?.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, unitCost: l.unitCost })) ?? [{ itemId: null, qty: null, unitCost: null }])
   const [paid, setPaid] = useState<number | null>(purchase?.paid ?? null)
   const [paidFull, setPaidFull] = useState(purchase ? purchase.paid === purchase.total : true)
-  const { busy, error, setError, run } = useAction()
+  const [pay, setPay] = useState(purchase ? payFrom(purchase.payments, 0, accounts) : newPay())
+  const { busy, error, setError, run, duplicate } = useAction()
   const stocked = (items.data ?? []).filter((i) => i.kind !== 'dish')
   const total = lines.reduce((s, l) => s + Math.round(((l.qty ?? 0) * (l.unitCost ?? 0)) / 1000), 0)
+  const paidNow = paidFull || !supplierId ? total : paid ?? 0
   const setLine = (i: number, patch: Partial<Line>) => setLines(lines.map((l, k) => (k === i ? { ...l, ...patch } : l)))
 
   const pickItem = async (i: number, id: number | null) => {
@@ -95,9 +100,10 @@ function PurchaseDialog({ purchase, onClose, onSaved }: { purchase: Purchase | n
     const used = lines.filter((l) => l.itemId || l.qty || l.unitCost)
     if (!used.length) return setError('Add at least one item')
     if (used.some((l) => !l.itemId || !l.qty || l.unitCost === null)) return setError('Each line needs an item, quantity and cost')
-    const paidNow = paidFull || !supplierId ? total : paid ?? 0
+    if (new Set(used.map((l) => l.itemId)).size < used.length) return setError('The same item is on two lines. Put it on one line.')
+    if (!paidFull && supplierId && (paid ?? 0) > total) return setError('Paid now is more than the total')
     void run(async () => {
-      await api('purchases.save', { id: purchase?.id, date, supplierId, billNo, note, paid: paidNow, lines: used.map((l) => ({ itemId: l.itemId!, qty: l.qty!, unitCost: l.unitCost! })) })
+      await api('purchases.save', { id: purchase?.id, date, supplierId, billNo, note, payments: payParts(pay, paidNow, accounts), allowDuplicate: duplicate, lines: used.map((l) => ({ itemId: l.itemId!, qty: l.qty!, unitCost: l.unitCost! })) })
       onSaved()
     })
   }
@@ -107,10 +113,10 @@ function PurchaseDialog({ purchase, onClose, onSaved }: { purchase: Purchase | n
       <form onSubmit={submit} className="space-y-4">
         <div className="grid grid-cols-4 gap-3">
           <Field label="Date"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></Field>
-          <Field label="Supplier" hint="Leave empty for a cash purchase">
+          <Field label="Supplier" hint="Needed to buy on credit">
             <Select value={supplierId ?? ''} onChange={(e) => setSupplierId(e.target.value ? Number(e.target.value) : null)}>
-              <option value="">Cash purchase / market</option>
-              {suppliers.data?.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              <option value="">No supplier / market</option>
+              {suppliers.data?.filter((s) => s.isActive || s.id === supplierId).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </Select>
           </Field>
           <Field label="Supplier bill no."><Input value={billNo} onChange={(e) => setBillNo(e.target.value)} /></Field>
@@ -124,7 +130,7 @@ function PurchaseDialog({ purchase, onClose, onSaved }: { purchase: Purchase | n
                 const it = stocked.find((x) => x.id === l.itemId)
                 return (
                   <tr key={i}>
-                    <Td className="py-1.5"><ItemSelect items={stocked.filter((x) => x.isActive || x.id === l.itemId)} value={l.itemId} onChange={(id) => void pickItem(i, id)} /></Td>
+                    <Td className="py-1.5"><ItemSelect items={stocked.filter((x) => (x.isActive || x.id === l.itemId) && !lines.some((o, k) => k !== i && o.itemId === x.id))} value={l.itemId} onChange={(id) => void pickItem(i, id)} /></Td>
                     <Td className="py-1.5"><div className="flex items-center gap-1"><QtyInput value={l.qty} onChange={(q) => setLine(i, { qty: q })} allowDecimal={it?.unitAllowDecimal ?? true} /><span className="text-xs text-stone-500">{it?.unitShort}</span></div></Td>
                     <Td className="py-1.5"><MoneyInput value={l.unitCost} onChange={(c) => setLine(i, { unitCost: c })} /></Td>
                     <Td className="py-1.5 text-right tabular-nums">{formatRs(Math.round(((l.qty ?? 0) * (l.unitCost ?? 0)) / 1000))}</Td>
@@ -145,6 +151,7 @@ function PurchaseDialog({ purchase, onClose, onSaved }: { purchase: Purchase | n
             {!paidFull && <Field label="Paid now (Rs)" hint={`${formatRs(total - (paid ?? 0))} goes to the supplier's balance`}><MoneyInput value={paid} onChange={setPaid} className="w-40" /></Field>}
           </div>
         )}
+        {paidNow > 0 && <div className="max-w-md"><div className="mb-1 text-sm font-medium text-stone-700">Paid from</div><PayPicker pay={pay} onChange={setPay} total={paidNow} accounts={accounts} /></div>}
         <ErrorBox message={error} />
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>

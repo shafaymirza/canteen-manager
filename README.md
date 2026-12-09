@@ -9,11 +9,13 @@ See [DESIGN.md](DESIGN.md) for the full design.
 
 | Area | Features |
 |---|---|
-| **Counter (POS)** | Tap-to-sell item tiles by category, search or short code (F2), quantity +/−, price change and discount (if allowed), Cash / Card / Credit (khata), change calculation, 80 mm / 58 mm / A4 receipts, F9 save, F10 save & print |
+| **Counter (POS)** | Tap-to-sell item tiles by category, search or short code (F2), quantity +/−, price change and discount (if allowed), Cash / Bank / Cash + Bank / Khata, change calculation, 80 mm / 58 mm / A4 receipts, F9 save without printing, F10 save & print |
 | **Menu & recipes** | Ready items (cold drinks, chips), dishes made from recipes (tea, samosa, biryani), ingredients. Cost per serving and margin shown live. Bulk price change by % or rupees |
 | **Stock** | Live stock from every movement, low-stock alerts, full history per item, moving-average cost |
 | **Purchases** | Stock-in from suppliers or the market, pays now or on credit; last cost filled in automatically |
 | **Wastage & counts** | Spoiled, damaged, expired, staff meal, kitchen use; physical stock count posts the differences; opening stock |
+| **Cash & banks** | Any number of banks, each with its balance and statement; move money between cash and banks; owner adds or takes out money. Every sale, purchase, expense and payment says which account it used, and can be part cash and part bank |
+| **No duplicates** | The same bank, item, customer, supplier or supplier bill cannot be entered twice; a payment, expense or similar entry that looks repeated is questioned first |
 | **Money** | Expenses by category, customer khata with credit limits and statements, supplier balances and statements, payments |
 | **Reports** | Daily sales, sales by item / category / payment / cashier, profit & loss, stock valuation, reorder list, ingredient usage, wastage, purchases, expenses, balances. Print, PDF, Excel (CSV) |
 | **Control** | Users and editable roles/permissions, audit log, idle sign-out, settings, daily automatic backups with restore |
@@ -30,11 +32,11 @@ npm install          # also builds the SQLite driver for Electron
 npm run dev          # run with live reload
 npm run demo         # run with sample data (separate demo database)
 npm run typecheck    # strict TypeScript, both sides
-npm run selftest     # 91 back-end checks against a throwaway database
-npm run dist         # Windows installer → release\Canteen-Manager-Setup-1.0.0.exe
+npm run selftest     # back-end checks against a throwaway database
+npm run dist         # Windows installer → release\Canteen-Manager-Setup-1.1.0.exe
 ```
 
-Screenshot tour of the demo (opens every page, rings up a sale, saves PNGs and an error log):
+Screen test on a fresh demo (opens every page, makes sales, purchases and payments, checks the results, saves PNGs and log.txt):
 
 ```powershell
 $env:CANTEEN_DEMO=1; $env:CANTEEN_E2E="$PWD\out\tour"; npx electron .

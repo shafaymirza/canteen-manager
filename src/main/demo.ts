@@ -2,6 +2,7 @@ import { QTY_SCALE } from '@shared/api'
 import { addDays, localDate } from '@shared/dates'
 import { getDb } from './db/database'
 import { saveUser, setupOwner, updateSettings } from './services/admin'
+import { accountOptions, saveAccount, saveTransfer } from './services/accounts'
 import { saveItem } from './services/catalog'
 import { setCurrentUser } from './services/core'
 import { savePurchase, saveSale } from './services/documents'
@@ -9,7 +10,7 @@ import { saveCustomer, saveExpense, savePayment, saveSupplier } from './services
 import { saveAdjustment, stockOf } from './services/stock'
 
 /** Bump when the sample data changes, so existing demos start over with the new data. */
-export const DEMO_VERSION = '3'
+export const DEMO_VERSION = '4'
 export const DEMO_LOGINS = [{ username: 'owner', password: 'owner123', role: 'Owner' }, { username: 'cashier', password: 'cashier123', role: 'Cashier' }]
 
 const Q = (n: number) => Math.round(n * QTY_SCALE)
@@ -71,6 +72,14 @@ export function seedDemo(): void {
   const c2 = saveCustomer(me, { name: 'Sara (Student)', phone: '', type: 'Student', creditLimit: RS(20000), openingBalance: RS(300), notes: '', isActive: true }).id
   saveCustomer(me, { name: 'Admin Office', phone: '', type: 'Department', creditLimit: 0, openingBalance: 0, notes: 'Monthly bill', isActive: true })
 
+  // Where the money is: the cash drawer and the owner's banks.
+  const cash = accountOptions().find((a) => a.kind === 'cash')!.id
+  saveAccount(me, { id: cash, name: 'Cash', accountNo: '', openingBalance: RS(40000), isActive: true })
+  const meezan = saveAccount(me, { name: 'Meezan Bank', accountNo: '0101-0000001', openingBalance: RS(120000), isActive: true }).id
+  const hbl = saveAccount(me, { name: 'HBL', accountNo: '0202-0000002', openingBalance: RS(15000), isActive: true }).id
+  const wallet = saveAccount(me, { name: 'Easypaisa', accountNo: '', openingBalance: 0, isActive: true }).id
+  const from = (accountId: number, amount: number) => [{ accountId, amount }]
+
   const today = localDate()
   const start = addDays(today, -20)
   // Opening stock
@@ -104,7 +113,7 @@ export function seedDemo(): void {
           })
         if (!lines.length) continue
         const total = lines.reduce((s, l) => s + Math.round((l.qty * l.unitCost) / QTY_SCALE), 0)
-        savePurchase(me, { date: day, supplierId: supplier, billNo: `B-${billNo++}`, paid: supplier === s2 ? total : Math.round(total * 0.6 / 100) * 100, note: '', lines })
+        savePurchase(me, { date: day, supplierId: supplier, billNo: `B-${billNo++}`, payments: from(supplier === s3 ? meezan : cash, supplier === s2 ? total : Math.round(total * 0.6 / 100) * 100), note: '', lines })
       }
     }
     // Sales through the day
@@ -121,15 +130,22 @@ export function seedDemo(): void {
       }
       if (!lines.size) continue
       const credit = rnd(12) === 0
-      saveSale(me, { date: day, customerId: credit ? (rnd(2) ? c1 : c2) : null, discount: 0, paymentMethod: credit ? 'credit' : rnd(8) === 0 ? 'card' : 'cash', paid: 0, lines: [...lines.values()] })
+      const total = [...lines.values()].reduce((s, l) => s + Math.round((l.qty * l.price) / QTY_SCALE), 0)
+      const how = rnd(10)
+      const bank = [meezan, hbl, wallet][rnd(3)]
+      const half = Math.round(total / 200) * 100
+      const payments = credit ? [] : how === 0 ? from(bank, total) : how === 1 && total > RS(100) ? [...from(cash, half), ...from(bank, total - half)] : from(cash, total)
+      saveSale(me, { date: day, customerId: credit ? (rnd(2) ? c1 : c2) : null, discount: 0, payments, lines: [...lines.values()] })
     }
     if (d % 4 === 2) saveAdjustment(me, { date: day, itemId: milk, qty: -Q(1 + rnd(2)), reason: 'wastage', note: 'Milk went sour' })
-    if (d % 7 === 1) saveExpense(me, { date: day, categoryId: expCat('Gas'), amount: RS(2500), paidTo: 'Gas cylinder', method: 'cash', note: '' })
-    if (d % 10 === 4) savePayment(me, { date: day, partyType: 'supplier', partyId: s1, amount: RS(10000), method: 'cash', note: '' })
+    if (d % 7 === 1) saveExpense(me, { date: day, categoryId: expCat('Gas'), amount: RS(2500), paidTo: 'Gas cylinder', payments: from(cash, RS(2500)), note: '' })
+    if (d % 10 === 4) savePayment(me, { date: day, partyType: 'supplier', partyId: s1, amount: RS(10000), payments: from(hbl, RS(10000)), note: '' })
   }
-  saveExpense(me, { date: addDays(today, -15), categoryId: expCat('Rent'), amount: RS(18000), paidTo: 'Landlord', method: 'bank', note: 'Monthly rent' })
-  saveExpense(me, { date: addDays(today, -10), categoryId: expCat('Electricity'), amount: RS(8400), paidTo: 'Electric company', method: 'cash', note: '' })
-  saveExpense(me, { date: addDays(today, -5), categoryId: expCat('Salaries & wages'), amount: RS(30000), paidTo: 'Kitchen staff', method: 'cash', note: '' })
-  savePayment(me, { date: addDays(today, -3), partyType: 'customer', partyId: c1, amount: RS(500), method: 'cash', note: 'Part payment' })
+  saveExpense(me, { date: addDays(today, -15), categoryId: expCat('Rent'), amount: RS(18000), paidTo: 'Landlord', payments: from(meezan, RS(18000)), note: 'Monthly rent' })
+  saveExpense(me, { date: addDays(today, -10), categoryId: expCat('Electricity'), amount: RS(8400), paidTo: 'Electric company', payments: from(cash, RS(8400)), note: '' })
+  saveExpense(me, { date: addDays(today, -5), categoryId: expCat('Salaries & wages'), amount: RS(30000), paidTo: 'Kitchen staff', payments: from(cash, RS(30000)), note: '' })
+  savePayment(me, { date: addDays(today, -3), partyType: 'customer', partyId: c1, amount: RS(500), payments: [...from(cash, RS(300)), ...from(wallet, RS(200))], note: 'Part payment' })
+  saveTransfer(me, { date: addDays(today, -4), fromId: cash, toId: meezan, amount: RS(20000), note: 'Cash deposited' })
+  saveTransfer(me, { date: addDays(today, -2), fromId: cash, toId: null, amount: RS(5000), note: 'Owner took home' })
   setCurrentUser(null)
 }

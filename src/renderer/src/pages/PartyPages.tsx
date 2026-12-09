@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { FileText, HandCoins, Pencil, Plus } from 'lucide-react'
-import type { Customer, PartyType, Supplier } from '@shared/api'
+import type { AccountOption, Customer, PartyType, Payment, Supplier } from '@shared/api'
 import { api } from '../lib/api'
 import { useAction, useLoad } from '../lib/hooks'
 import { formatDay, formatRs, today } from '../lib/numbers'
@@ -8,6 +8,8 @@ import { can, useSession } from '../lib/session'
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, PageHeader, Select, Td, Th } from '../components/ui'
 import { DateRangeFilter, Empty, lastDays, SearchBox, Stat, Toggle } from '../components/common'
 import { MoneyInput } from '../components/pickers'
+import { PayPicker } from '../components/pay'
+import { newPay, payFrom, payParts } from '../lib/pay'
 
 // ================================================================= customers
 
@@ -61,8 +63,8 @@ export function CustomersPage() {
 
 function CustomerDialog({ c, onClose, onSaved }: { c: Customer | null; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({ name: c?.name ?? '', phone: c?.phone ?? '', type: c?.type ?? '', creditLimit: c?.creditLimit ?? 0, openingBalance: c?.openingBalance ?? 0, notes: c?.notes ?? '', isActive: c?.isActive ?? true })
-  const { busy, error, run } = useAction()
-  const submit = (e: FormEvent) => { e.preventDefault(); void run(async () => { await api('customers.save', { id: c?.id, ...f }); onSaved() }) }
+  const { busy, error, run, duplicate } = useAction()
+  const submit = (e: FormEvent) => { e.preventDefault(); void run(async () => { await api('customers.save', { id: c?.id, ...f, allowDuplicate: duplicate }); onSaved() }) }
   return (
     <Modal title={c ? `Edit ${c.name}` : 'Add customer'} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
@@ -128,8 +130,8 @@ export function SuppliersPage() {
 
 function SupplierDialog({ s, onClose, onSaved }: { s: Supplier | null; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({ name: s?.name ?? '', phone: s?.phone ?? '', address: s?.address ?? '', openingBalance: s?.openingBalance ?? 0, notes: s?.notes ?? '', isActive: s?.isActive ?? true })
-  const { busy, error, run } = useAction()
-  const submit = (e: FormEvent) => { e.preventDefault(); void run(async () => { await api('suppliers.save', { id: s?.id, ...f }); onSaved() }) }
+  const { busy, error, run, duplicate } = useAction()
+  const submit = (e: FormEvent) => { e.preventDefault(); void run(async () => { await api('suppliers.save', { id: s?.id, ...f, allowDuplicate: duplicate }); onSaved() }) }
   return (
     <Modal title={s ? `Edit ${s.name}` : 'Add supplier'} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
@@ -181,26 +183,38 @@ export function StatementDialog({ type, id, name, onClose }: { type: PartyType; 
   )
 }
 
-export function PaymentDialog({ partyType: fixedType, partyId: fixedId, onClose, onSaved }: { partyType?: PartyType; partyId?: number; onClose: () => void; onSaved: () => void }) {
+type PaymentDialogProps = { payment?: Payment; partyType?: PartyType; partyId?: number; onClose: () => void; onSaved: () => void }
+
+/** Receive from a customer or pay a supplier; with `payment`, edits one already recorded. */
+export function PaymentDialog(props: PaymentDialogProps) {
+  const accounts = useLoad(() => api('accounts.options'), [])
+  if (accounts.error) return <Modal title="Payment" onClose={props.onClose}><ErrorBox message={accounts.error} /></Modal>
+  return accounts.data ? <PaymentForm {...props} accounts={accounts.data} /> : null
+}
+
+function PaymentForm({ payment, partyType: givenType, partyId: givenId, accounts, onClose, onSaved }: PaymentDialogProps & { accounts: AccountOption[] }) {
+  const fixedType = payment?.partyType ?? givenType
+  const fixedId = givenId
   const [partyType, setPartyType] = useState<PartyType>(fixedType ?? 'customer')
-  const [partyId, setPartyId] = useState<number | null>(fixedId ?? null)
-  const customers = useLoad(() => api('customers.list'), [])
-  const suppliers = useLoad(() => api('suppliers.list'), [])
-  const [date, setDate] = useState(today())
-  const [amount, setAmount] = useState<number | null>(null)
-  const [method, setMethod] = useState<'cash' | 'bank'>('cash')
-  const [note, setNote] = useState('')
-  const { busy, error, setError, run } = useAction()
-  const parties: (Customer | Supplier)[] = (partyType === 'customer' ? customers.data : suppliers.data) ?? []
+  const [partyId, setPartyId] = useState<number | null>(payment?.partyId ?? fixedId ?? null)
+  const customers = useLoad(() => api('customers.list', { includeInactive: true }), [])
+  const suppliers = useLoad(() => api('suppliers.list', { includeInactive: true }), [])
+  const [date, setDate] = useState(payment?.date ?? today())
+  const [amount, setAmount] = useState<number | null>(payment?.amount ?? null)
+  const [pay, setPay] = useState(payment ? payFrom(payment.payments, 0, accounts) : newPay())
+  const [note, setNote] = useState(payment?.note ?? '')
+  const { busy, error, setError, run, duplicate } = useAction()
+  const all: (Customer | Supplier)[] = (partyType === 'customer' ? customers.data : suppliers.data) ?? []
+  const parties = all.filter((p) => p.isActive || p.id === partyId || p.balance !== 0)
   const party = parties.find((p) => p.id === partyId)
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!partyId) return setError(`Choose the ${partyType}`)
     if (!amount) return setError('Enter the amount')
-    void run(async () => { await api('payments.save', { date, partyType, partyId, amount, method, note }); onSaved() })
+    void run(async () => { await api('payments.save', { id: payment?.id, date, partyType, partyId, amount, payments: payParts(pay, amount, accounts), note, allowDuplicate: duplicate }); onSaved() })
   }
   return (
-    <Modal title={partyType === 'customer' ? 'Receive payment from customer' : 'Pay supplier'} onClose={onClose}>
+    <Modal title={payment ? 'Edit payment' : partyType === 'customer' ? 'Receive payment from customer' : 'Pay supplier'} onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
         {!fixedType && (
           <div className="flex gap-2">
@@ -214,12 +228,12 @@ export function PaymentDialog({ partyType: fixedType, partyId: fixedId, onClose,
           </Select>
         </Field>
         {party && <p className="-mt-2 text-sm text-stone-600">{partyType === 'customer' ? 'Owes us' : 'We owe'}: <b>{formatRs(party.balance)}</b>
-          {party.balance > 0 && <button type="button" className="ml-2 text-brand-700 underline" onClick={() => setAmount(party.balance)}>use full amount</button>}</p>}
-        <div className="grid grid-cols-3 gap-3">
-          <Field label="Date"><Input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></Field>
+          {!payment && party.balance > 0 && <button type="button" className="ml-2 text-brand-700 underline" onClick={() => setAmount(party.balance)}>use full amount</button>}</p>}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Date"><Input type="date" value={date} required onChange={(e) => setDate(e.target.value)} /></Field>
           <Field label="Amount (Rs)"><MoneyInput value={amount} onChange={setAmount} autoFocus /></Field>
-          <Field label="Method"><Select value={method} onChange={(e) => setMethod(e.target.value as 'cash' | 'bank')}><option value="cash">Cash</option><option value="bank">Bank / online</option></Select></Field>
         </div>
+        <div><div className="mb-1 text-sm font-medium text-stone-700">{partyType === 'customer' ? 'Received in' : 'Paid from'}</div><PayPicker pay={pay} onChange={setPay} total={amount ?? 0} accounts={accounts} /></div>
         <Field label="Note"><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         <ErrorBox message={error} />
         <div className="flex justify-end gap-2"><Button type="button" variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" disabled={busy}>Save payment</Button></div>

@@ -57,7 +57,7 @@ export function ReportsPage() {
         )}
         {rep.data && (
           <Card className="mt-3 overflow-x-auto">
-            <table className="w-full">
+            <table className="report w-full">
               <thead className="bg-stone-50"><tr>{rep.data.columns.map((c) => <Th key={c.key} className={num(c.type) ? 'text-right' : ''}>{c.label}</Th>)}</tr></thead>
               <tbody className="divide-y divide-stone-100">
                 {rep.data.rows.map((r, i) => {
@@ -66,7 +66,7 @@ export function ReportsPage() {
                     <tr key={i} className={strong ? 'bg-stone-50 font-semibold' : ''}>
                       {rep.data!.columns.map((c) => {
                         const v = r[c.key]
-                        return <Td key={c.key} className={`${num(c.type) ? 'text-right tabular-nums' : ''} ${typeof v === 'number' && v < 0 && c.type === 'money' ? 'text-red-600' : ''}`}>{formatCell(v, c.type)}</Td>
+                        return <Td key={c.key} className={`${num(c.type) ? 'whitespace-nowrap text-right tabular-nums' : c.type === 'date' ? 'whitespace-nowrap' : ''} ${typeof v === 'number' && v < 0 && c.type === 'money' ? 'text-red-600' : ''}`}>{formatCell(v, c.type)}</Td>
                       })}
                     </tr>
                   )
@@ -74,7 +74,7 @@ export function ReportsPage() {
               </tbody>
               {rep.data.totals && (
                 <tfoot className="border-t-2 border-stone-300 bg-stone-50 font-semibold">
-                  <tr>{rep.data.columns.map((c) => <Td key={c.key} className={num(c.type) ? 'text-right tabular-nums' : ''}>{formatCell(rep.data!.totals![c.key], c.type)}</Td>)}</tr>
+                  <tr>{rep.data.columns.map((c) => <Td key={c.key} className={num(c.type) ? 'whitespace-nowrap text-right tabular-nums' : c.type === 'date' ? 'whitespace-nowrap' : ''}>{formatCell(rep.data!.totals![c.key], c.type)}</Td>)}</tr>
                 </tfoot>
               )}
             </table>

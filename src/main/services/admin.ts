@@ -3,7 +3,7 @@ import { DEFAULT_ROLES, OWNER_ROLE, PERMISSIONS, type Permission } from '@shared
 import { SETTINGS, SETTING_DEFAULTS, type SettingsMap, type SettingValue } from '@shared/settings'
 import { audit, getDb, nowIso, tx } from '../db/database'
 import {
-  AppError, assert, currentUser, hashPassword, loadSessionUser, requireUser, setCurrentUser, text, validateNewPassword, verifyPassword
+  AppError, assert, currentUser, hashPassword, loadSessionUser, nameText, requireUser, setCurrentUser, text, validateNewPassword, verifyPassword
 } from './core'
 
 // ---------------------------------------------------------------- first start: defaults
@@ -47,7 +47,7 @@ export function getSetting<T extends SettingValue>(key: string): T {
 
 export function getAllSettings(): SettingsMap {
   const out: SettingsMap = { ...SETTING_DEFAULTS }
-  for (const r of getDb().prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[]) out[r.key] = JSON.parse(r.value)
+  for (const r of getDb().prepare('SELECT key, value FROM settings').all() as { key: string; value: string }[]) if (r.key in SETTING_DEFAULTS) out[r.key] = JSON.parse(r.value)
   return out
 }
 
@@ -164,7 +164,7 @@ function activeOwners(exceptUserId?: number): number {
 export function saveUser(actor: number, a: { id?: number; username: string; fullName: string; roleId: number; isActive: boolean; password?: string }): UserRow {
   const username = text(a.username, 'Username', 40).toLowerCase()
   assert(/^[a-z0-9._-]+$/.test(username), 'Username can have letters, numbers, dots, dashes and underscores only')
-  const fullName = text(a.fullName, 'Full name', 100)
+  const fullName = nameText(a.fullName, 'Full name', 100)
   const role = getDb().prepare('SELECT id, code FROM roles WHERE id = ?').get(a.roleId) as { id: number; code: string } | undefined
   assert(role, 'Choose a role')
   const clash = getDb().prepare('SELECT id FROM users WHERE username = ? AND id <> ?').get(username, a.id ?? 0)
@@ -207,7 +207,8 @@ export function listRoles(): RoleRow[] {
 }
 
 export function saveRole(actor: number, a: { id?: number; name: string; permissions: Permission[] }): RoleRow {
-  const name = text(a.name, 'Role name', 60)
+  const name = nameText(a.name, 'Role name', 60)
+  assert(!getDb().prepare('SELECT 1 FROM roles WHERE name = ? AND id <> ?').get(name, a.id ?? 0), 'A role with that name already exists')
   const perms = (a.permissions ?? []).filter((p) => p in PERMISSIONS)
   const id = tx(() => {
     let id = a.id

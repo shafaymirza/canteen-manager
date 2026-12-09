@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import {
-  ArrowLeftRight, BarChart3, BookUser, Boxes, ClipboardCheck, ClipboardList, DatabaseBackup, KeyRound, LayoutDashboard, LogOut, PackageOpen,
-  Receipt, ScrollText, Settings, ShieldCheck, ShoppingBasket, ShoppingCart, Tags, Trash2, Truck, UtensilsCrossed, Users, Wallet
+  ArrowLeftRight, BarChart3, BookUser, Boxes, ClipboardList, KeyRound, Landmark, LayoutDashboard, LogOut,
+  Receipt, ScrollText, Settings, ShoppingBasket, ShoppingCart, Tags, Truck, UtensilsCrossed, Users, Wallet
 } from 'lucide-react'
 import { DEVELOPER } from '@shared/brand'
 import type { Permission } from '@shared/permissions'
 import { can, useSession } from './lib/session'
 import { useIdleSignOut } from './lib/useIdleSignOut'
+import { Tabs } from './components/common'
+import { AccountsPage } from './pages/AccountsPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { PosPage } from './pages/PosPage'
 import { SalesPage } from './pages/SalesPage'
@@ -30,8 +32,8 @@ import { AuditPage } from './pages/AuditPage'
 import { AccountPage } from './pages/AccountPage'
 
 export type PageId =
-  | 'dashboard' | 'pos' | 'sales' | 'stock' | 'purchases' | 'adjustments' | 'count' | 'expenses' | 'payments' | 'customers' | 'suppliers'
-  | 'reports' | 'items' | 'categories' | 'opening' | 'users' | 'roles' | 'settings' | 'backups' | 'audit' | 'account'
+  | 'dashboard' | 'pos' | 'sales' | 'stock' | 'purchases' | 'accounts' | 'expenses' | 'payments' | 'customers' | 'suppliers'
+  | 'reports' | 'items' | 'categories' | 'users' | 'settings' | 'audit' | 'account'
 
 type Section = 'counter' | 'stock' | 'money' | 'setup' | 'admin'
 const SECTION_LABEL: Record<Section, string | null> = { counter: null, stock: 'Stock', money: 'Money', setup: 'Setup', admin: 'Administration' }
@@ -44,22 +46,47 @@ const NAV: NavItem[] = [
   { id: 'sales', label: 'Sales history', icon: Receipt, anyOf: ['sales.view'], section: 'counter' },
   { id: 'stock', label: 'Stock', icon: Boxes, anyOf: ['stock.view', 'stock.adjust'], section: 'stock' },
   { id: 'purchases', label: 'Purchases', icon: ShoppingBasket, anyOf: ['purchases.manage'], section: 'stock' },
-  { id: 'adjustments', label: 'Wastage & adjustments', icon: Trash2, anyOf: ['stock.adjust'], section: 'stock' },
-  { id: 'count', label: 'Stock count', icon: ClipboardCheck, anyOf: ['stock.adjust'], section: 'stock' },
+  { id: 'accounts', label: 'Cash & banks', icon: Landmark, anyOf: ['accounts.manage'], section: 'money' },
   { id: 'expenses', label: 'Expenses', icon: Wallet, anyOf: ['expenses.manage'], section: 'money' },
-  { id: 'payments', label: 'Payments', icon: ArrowLeftRight, anyOf: ['payments.manage'], section: 'money' },
+  { id: 'payments', label: 'Payment history', icon: ArrowLeftRight, anyOf: ['payments.manage'], section: 'money' },
   { id: 'customers', label: 'Customers (khata)', icon: BookUser, anyOf: ['customers.manage'], section: 'money' },
   { id: 'suppliers', label: 'Suppliers', icon: Truck, anyOf: ['suppliers.manage'], section: 'money' },
   { id: 'reports', label: 'Reports', icon: BarChart3, anyOf: ['reports.view'], section: 'money' },
   { id: 'items', label: 'Items & menu', icon: UtensilsCrossed, anyOf: ['items.manage'], section: 'setup' },
   { id: 'categories', label: 'Categories & units', icon: Tags, anyOf: ['items.manage'], section: 'setup' },
-  { id: 'opening', label: 'Opening stock', icon: PackageOpen, anyOf: ['stock.adjust'], section: 'setup' },
-  { id: 'users', label: 'Users', icon: Users, anyOf: ['users.manage'], section: 'admin' },
-  { id: 'roles', label: 'Roles & permissions', icon: ShieldCheck, anyOf: ['roles.manage'], section: 'admin' },
-  { id: 'settings', label: 'Settings', icon: Settings, anyOf: ['settings.manage'], section: 'admin' },
-  { id: 'backups', label: 'Backups', icon: DatabaseBackup, anyOf: ['settings.manage'], section: 'admin' },
+  { id: 'users', label: 'Users & roles', icon: Users, anyOf: ['users.manage', 'roles.manage'], section: 'admin' },
+  { id: 'settings', label: 'Settings & backups', icon: Settings, anyOf: ['settings.manage'], section: 'admin' },
   { id: 'audit', label: 'Audit log', icon: ClipboardList, anyOf: ['audit.view'], section: 'admin' }
 ]
+
+interface Tab { id: string; label: string; anyOf: Permission[]; page: ComponentType }
+
+/** Pages that belong together share one menu entry, with tabs. Only the tabs the user may see are shown. */
+const TABBED: Partial<Record<PageId, Tab[]>> = {
+  stock: [
+    { id: 'levels', label: 'In stock now', anyOf: ['stock.view', 'stock.adjust'], page: StockPage },
+    { id: 'count', label: 'Stock count', anyOf: ['stock.adjust'], page: StockCountPage },
+    { id: 'adjustments', label: 'Wastage & adjustments', anyOf: ['stock.adjust'], page: AdjustmentsPage },
+    { id: 'opening', label: 'Opening stock', anyOf: ['stock.adjust'], page: OpeningStockPage }
+  ],
+  users: [
+    { id: 'users', label: 'Users', anyOf: ['users.manage'], page: UsersPage },
+    { id: 'roles', label: 'Roles & permissions', anyOf: ['roles.manage'], page: RolesPage }
+  ],
+  settings: [
+    { id: 'settings', label: 'Settings', anyOf: ['settings.manage'], page: SettingsPage },
+    { id: 'backups', label: 'Backups', anyOf: ['settings.manage'], page: BackupsPage }
+  ]
+}
+
+function TabbedPage({ tabs: all }: { tabs: Tab[] }) {
+  const { user } = useSession()
+  const tabs = all.filter((t) => can(user, ...t.anyOf))
+  const [id, setId] = useState(tabs[0]?.id ?? '')
+  const tab = tabs.find((t) => t.id === id) ?? tabs[0]
+  if (!tab) return null
+  return <>{tabs.length > 1 && <div className="mx-auto max-w-7xl"><Tabs tabs={tabs} value={tab.id} onChange={setId} /></div>}<tab.page key={tab.id} /></>
+}
 
 export function Shell({ version }: { version: string }) {
   const { user, settings, signOut } = useSession()
@@ -128,10 +155,9 @@ export function Shell({ version }: { version: string }) {
         {page === 'dashboard' && <DashboardPage go={setPage} />}
         {page === 'pos' && <PosPage />}
         {page === 'sales' && <SalesPage />}
-        {page === 'stock' && <StockPage />}
+        {TABBED[page] && <TabbedPage key={page} tabs={TABBED[page]} />}
         {page === 'purchases' && <PurchasesPage />}
-        {page === 'adjustments' && <AdjustmentsPage />}
-        {page === 'count' && <StockCountPage />}
+        {page === 'accounts' && <AccountsPage />}
         {page === 'expenses' && <ExpensesPage />}
         {page === 'payments' && <PaymentsPage />}
         {page === 'customers' && <CustomersPage />}
@@ -139,11 +165,6 @@ export function Shell({ version }: { version: string }) {
         {page === 'reports' && <ReportsPage />}
         {page === 'items' && <ItemsPage />}
         {page === 'categories' && <CategoriesPage />}
-        {page === 'opening' && <OpeningStockPage />}
-        {page === 'users' && <UsersPage />}
-        {page === 'roles' && <RolesPage />}
-        {page === 'settings' && <SettingsPage />}
-        {page === 'backups' && <BackupsPage />}
         {page === 'audit' && <AuditPage />}
         {page === 'account' && <AccountPage />}
       </main>

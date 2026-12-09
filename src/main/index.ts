@@ -10,8 +10,15 @@ import { IS_DEMO } from './mode'
 import { logout, seedDefaults } from './services/admin'
 import { runE2E } from './e2e'
 
+// The screen test runs on the demo, or (first-run test, from source only) on a throwaway database. Never on real data.
+const E2E = IS_DEMO || (!app.isPackaged && process.env['CANTEEN_DB']) ? process.env['CANTEEN_E2E'] : undefined
+
 // The demo keeps everything in its own folder, apart from the real data.
-if (IS_DEMO) app.setPath('userData', join(app.getPath('appData'), 'Canteen Manager Demo'))
+if (E2E) {
+  app.setPath('userData', join(E2E, 'userdata'))
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion') // keeps drawing when other windows cover it
+}
+else if (IS_DEMO) app.setPath('userData', join(app.getPath('appData'), 'Canteen Manager Demo'))
 
 // One running copy at a time, so two windows never write to the database at once.
 if (!app.requestSingleInstanceLock()) {
@@ -45,8 +52,7 @@ if (!app.requestSingleInstanceLock()) {
     win.webContents.on('will-navigate', (e, url) => {
       if (url.split('#')[0] !== appUrl.split('#')[0] && !(devUrl && url.startsWith(devUrl))) e.preventDefault()
     })
-    const e2e = IS_DEMO ? process.env['CANTEEN_E2E'] : undefined
-    if (e2e) runE2E(win, e2e)
+    if (E2E) runE2E(win, E2E, !IS_DEMO)
     void win.loadURL(appUrl)
   }
 
@@ -85,7 +91,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc()
     createWindow()
 
-    if (!IS_DEMO) {
+    if (!IS_DEMO && !E2E) {
       const backup = () => backupIfDue().catch((e) => console.error('[backup] failed', e))
       setTimeout(backup, 15_000)
       setInterval(backup, 3_600_000)

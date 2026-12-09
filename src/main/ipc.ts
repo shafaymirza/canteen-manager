@@ -5,14 +5,15 @@ import type { Permission } from '@shared/permissions'
 import { backupFolder, backupInfo, backupNow, restoreBackup } from './backup'
 import { closeDatabase, getDb } from './db/database'
 import { IS_DEMO } from './mode'
-import { printHtml, savePdf, saveText } from './print/printing'
-import { receiptHtml, reportCsv, reportHtml } from './print/templates'
+import { printHtml, savePdf, saveText, type Paper } from './print/printing'
+import { receiptHtml, reportCsv, reportHtml, testReceiptHtml } from './print/templates'
 import {
   changeOwnPassword, getAllSettings, getPublicSettings, listAudit, listRoles, listUsers, login, logout, needsSetup, resetPassword,
   saveRole, saveUser, setupOwner, updateSettings
 } from './services/admin'
 import { bulkPrice, getItem, listCategories, listItems, listUnits, saveCategory, saveItem, saveUnit } from './services/catalog'
-import { AppError, currentUser, requirePermission, requireUser } from './services/core'
+import { accountOptions, accountStatement, listAccounts, listTransfers, saveAccount, saveTransfer, voidTransfer } from './services/accounts'
+import { AppError, currentUser, DuplicateError, requirePermission, requireUser } from './services/core'
 import { getPurchase, getSale, lastPurchaseCost, listPurchases, listSales, savePurchase, saveSale, voidPurchase, voidSale } from './services/documents'
 import {
   customerStatement, listCustomers, listExpenses, listPayments, listSuppliers, saveCustomer, saveExpense, savePayment, saveSupplier,
@@ -32,12 +33,9 @@ type Handler<K extends ApiMethod> = { access: Access; run: (args: ApiArgs<K>, ac
 const fileName = (title: string, ext: string, a: { from: string; to: string }) => `${title} ${a.from}${a.to !== a.from ? ` to ${a.to}` : ''}.${ext}`.replace(/[\\/:*?"<>|]/g, '-')
 const reportTitle = (id: string) => REPORTS.find((r) => r.id === id)?.label ?? 'Report'
 
-async function printReceipt(id: number): Promise<void> {
+async function printBill(html: string): Promise<void> {
   const s = getPublicSettings()
-  const paper = String(s['receipt.paper'])
-  await printHtml(receiptHtml(getSale(id), s), {
-    silent: !s['receipt.ask_printer'], printer: String(s['receipt.printer'] ?? ''), pageSize: paper === 'A4' || paper === 'A5' ? paper : undefined
-  })
+  await printHtml(html, { silent: !s['receipt.ask_printer'], printer: String(s['receipt.printer'] ?? ''), paper: String(s['receipt.paper']) as Paper })
 }
 
 const handlers: { [K in ApiMethod]: Handler<K> } = {
@@ -96,15 +94,26 @@ const handlers: { [K in ApiMethod]: Handler<K> } = {
   'sales.get': { access: ['sales.view', 'pos.sell'], run: (a) => getSale(a.id) },
   'sales.save': {
     access: 'pos.sell',
-    run: async (a, actor) => {
+    run: (a, actor) => {
       if (a.id) requirePermission('sales.edit')
-      const sale = saveSale(actor, a)
-      if (!a.id && getPublicSettings()['receipt.auto_print']) printReceipt(sale.id).catch((e) => console.error('[print]', e))
-      return sale
+      return saveSale(actor, a)
     }
   },
   'sales.void': { access: 'sales.edit', run: (a, actor) => voidSale(actor, a.id, a.reason) },
-  'sales.print': { access: ['pos.sell', 'sales.view'], run: (a) => printReceipt(a.id) },
+  'sales.print': { access: ['pos.sell', 'sales.view'], run: (a) => printBill(receiptHtml(getSale(a.id), getPublicSettings())) },
+  'printers.list': {
+    access: 'settings.manage',
+    run: async (_a, _u, win) => (await win?.webContents.getPrintersAsync() ?? []).map((p) => ({ name: p.name, label: p.displayName || p.name }))
+  },
+  'printers.test': { access: 'settings.manage', run: () => printBill(testReceiptHtml(getPublicSettings())) },
+
+  'accounts.options': { access: 'user', run: () => accountOptions() },
+  'accounts.list': { access: 'accounts.manage', run: () => listAccounts() },
+  'accounts.save': { access: 'accounts.manage', run: (a, actor) => saveAccount(actor, a) },
+  'accounts.statement': { access: 'accounts.manage', run: (a) => accountStatement(a) },
+  'transfers.list': { access: 'accounts.manage', run: (a) => listTransfers(a) },
+  'transfers.save': { access: 'accounts.manage', run: (a, actor) => saveTransfer(actor, a) },
+  'transfers.void': { access: 'accounts.manage', run: (a, actor) => voidTransfer(actor, a.id, a.reason) },
 
   'stock.levels': { access: ['stock.view', 'stock.adjust', 'purchases.manage'], run: (a) => stockLevels(a ? !!a.includeInactive : false) },
   'stock.movements': { access: ['stock.view', 'stock.adjust'], run: (a) => stockMovements(a) },
@@ -124,7 +133,7 @@ const handlers: { [K in ApiMethod]: Handler<K> } = {
   'reports.run': { access: 'reports.view', run: (a) => runReport(a) },
   'reports.exportCsv': { access: 'reports.view', run: (a, _u, win) => saveText(reportCsv(runReport(a)), fileName(reportTitle(a.id), 'csv', a), win) },
   'reports.exportPdf': { access: 'reports.view', run: (a, _u, win) => savePdf(reportHtml(runReport(a), getAllSettings()), fileName(reportTitle(a.id), 'pdf', a), win) },
-  'reports.print': { access: 'reports.view', run: (a) => printHtml(reportHtml(runReport(a), getAllSettings()), { pageSize: 'A4' }) },
+  'reports.print': { access: 'reports.view', run: (a) => printHtml(reportHtml(runReport(a), getAllSettings()), { paper: 'A4' }) },
 
   'backup.info': { access: 'settings.manage', run: () => backupInfo() },
   'backup.now': { access: 'settings.manage', run: () => backupNow() },
@@ -165,6 +174,7 @@ export function registerIpc(): void {
       const data = await h.run(args as never, actor, BrowserWindow.fromWebContents(e.sender))
       return { ok: true, data: data ?? null }
     } catch (err) {
+      if (err instanceof DuplicateError) return { ok: false, error: err.message, code: 'duplicate' }
       if (err instanceof AppError) return { ok: false, error: err.message }
       const msg = err instanceof Error ? err.message : String(err)
       if (/UNIQUE constraint/i.test(msg)) return { ok: false, error: 'That name or number is already used' }

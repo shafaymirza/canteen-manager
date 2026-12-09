@@ -112,6 +112,18 @@ export function Confirm({ title, children, confirmLabel = 'OK', danger, onClose,
   )
 }
 
+/** Tabs across the top of a page. */
+export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: T; label: string }[]; value: T; onChange: (id: T) => void }) {
+  return (
+    <div role="tablist" className="mb-6 flex gap-1 border-b border-stone-300">
+      {tabs.map((t) => (
+        <button key={t.id} role="tab" aria-selected={value === t.id} onClick={() => onChange(t.id)}
+          className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${value === t.id ? 'border-brand-600 text-brand-700' : 'border-transparent text-stone-600 hover:text-stone-900'}`}>{t.label}</button>
+      ))}
+    </div>
+  )
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="px-4 py-10 text-center text-sm text-stone-500">{children}</div>
 }

@@ -1,6 +1,6 @@
 import { QTY_SCALE, type Adjustment, type AdjustmentInput, type AdjustmentReason, type DateRange, type Movement, type StockCountInput, type StockRow, ADJUSTMENT_REASONS, reasonLabel } from '@shared/api'
 import { audit, getDb, nowIso, tx } from '../db/database'
-import { assert, date, int, text } from './core'
+import { assert, date, DuplicateError, int, text } from './core'
 
 type Source = 'purchase' | 'sale' | 'adjustment'
 
@@ -131,6 +131,13 @@ export function saveAdjustment(actor: number, a: AdjustmentInput): Adjustment {
   if (dir === 'in' || reason === 'opening') assert(qty > 0, 'This reason adds stock: the quantity must be more than zero')
   const unitCost = reason === 'opening' ? int(a.unitCost ?? 0, 'Cost', { min: 0 }) : null
   const note = text(a.note, 'Note', 300, false)
+  if (reason === 'opening') {
+    assert(!getDb().prepare("SELECT 1 FROM adjustments WHERE item_id = ? AND reason = 'opening' AND voided_at IS NULL AND id <> ?").get(item.id, a.id ?? 0),
+      `Opening stock of ${item.name} is already entered. Edit that entry instead of adding another.`)
+  } else if (reason !== 'count' && !a.id && !a.allowDuplicate
+    && getDb().prepare('SELECT 1 FROM adjustments WHERE item_id = ? AND reason = ? AND date = ? AND qty = ? AND voided_at IS NULL').get(item.id, reason, day, qty)) {
+    throw new DuplicateError(`The same entry for ${item.name} is already recorded on this date. If this is really a second one, press Save again.`)
+  }
 
   const id = tx(() => {
     let id = a.id

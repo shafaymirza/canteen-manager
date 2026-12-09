@@ -81,7 +81,7 @@ function AdjustmentDialog({ opening, adj, onClose, onSaved }: { opening: boolean
   const [qty, setQty] = useState<number | null>(adj ? Math.abs(adj.qty) : null)
   const [unitCost, setUnitCost] = useState<number | null>(adj?.unitCost ?? null)
   const [note, setNote] = useState(adj?.note ?? '')
-  const { busy, error, setError, run } = useAction()
+  const { busy, error, setError, run, duplicate } = useAction()
   const def = ADJUSTMENT_REASONS.find((r) => r.value === reason)
   const dir = opening ? 'in' : def?.direction === 'both' ? direction : def?.direction ?? 'out'
   const it = stocked.find((i) => i.id === itemId)
@@ -92,7 +92,7 @@ function AdjustmentDialog({ opening, adj, onClose, onSaved }: { opening: boolean
     if (!qty) return setError('Enter the quantity')
     if (opening && unitCost === null) return setError('Enter the cost per unit')
     void run(async () => {
-      await api('adjustments.save', { id: adj?.id, date, itemId, qty: dir === 'out' ? -qty : qty, reason, note, unitCost: opening ? unitCost : null })
+      await api('adjustments.save', { id: adj?.id, date, itemId, qty: dir === 'out' ? -qty : qty, reason, note, unitCost: opening ? unitCost : null, allowDuplicate: duplicate })
       onSaved()
     })
   }

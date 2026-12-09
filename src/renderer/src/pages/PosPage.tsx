@@ -1,54 +1,56 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, CreditCard, Minus, Plus, Printer, Save, Trash2, Wallet, BookUser, X } from 'lucide-react'
-import { PAYMENT_METHODS, QTY_SCALE, type Customer, type Item, type PaymentMethod, type Sale } from '@shared/api'
+import { CheckCircle2, Minus, Plus, Printer, Save, Trash2, X } from 'lucide-react'
+import { QTY_SCALE, type Customer, type Item, type Sale } from '@shared/api'
 import { api, errorMessage } from '../lib/api'
 import { useLoad } from '../lib/hooks'
 import { formatQty, formatRs, parseQty, parseRs, qtyText, rsText } from '../lib/numbers'
 import { can, useSession } from '../lib/session'
 import { Button, ErrorBox, Input, Select } from '../components/ui'
 import { SearchBox } from '../components/common'
+import { PayPicker } from '../components/pay'
+import { newPay, payAmounts, payFrom, payParts, type PayMode } from '../lib/pay'
 
 interface CartLine { itemId: number; name: string; unitShort: string; allowDecimal: boolean; qty: number; price: number; listPrice: number }
 
 const lineTotal = (l: CartLine) => Math.round((l.qty * l.price) / QTY_SCALE)
-const METHOD_ICON = { cash: Wallet, card: CreditCard, credit: BookUser } as const
 
 /**
  * The counter. Also used to edit an existing bill (from Sales history) when `editSale` is given.
  */
-export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => void } = {}) {
+export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: (printId?: number) => void } = {}) {
   const { user, settings } = useSession()
   const canPrice = can(user, 'sales.price_change')
   const items = useLoad(() => api('items.list'), [])
-  const customers = useLoad(() => api('customers.list'), [])
+  const customers = useLoad(() => api('customers.list', { includeInactive: !!editSale }), [])
+  const accounts = useLoad(() => api('accounts.options'), [])
   const [category, setCategory] = useState<number | 'all'>('all')
   const [search, setSearch] = useState('')
   const [cart, setCart] = useState<CartLine[]>([])
   const [customerId, setCustomerId] = useState<number | null>(null)
-  const [method, setMethod] = useState<PaymentMethod>((settings['sales.default_payment'] as PaymentMethod) || 'cash')
+  const defaultMode = (settings['sales.default_payment'] as PayMode) || 'cash'
+  const [pay, setPay] = useState(newPay(defaultMode))
   const [discountText, setDiscountText] = useState('')
   const [receivedText, setReceivedText] = useState('')
-  const [paidNowText, setPaidNowText] = useState('')
   const [note, setNote] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const saving = useRef(false)
   const [last, setLast] = useState<Sale | null>(null)
   const searchRef = useRef<HTMLDivElement>(null)
 
   // Editing an existing bill: load it into the cart.
   useEffect(() => {
-    if (!editSale || !items.data) return
+    if (!editSale || !items.data || !accounts.data) return
     setCart(editSale.lines.map((l) => {
       const it = items.data!.find((i) => i.id === l.itemId)
       return { itemId: l.itemId, name: l.name, unitShort: l.unitShort, allowDecimal: it?.unitAllowDecimal ?? true, qty: l.qty, price: l.price, listPrice: it?.salePrice ?? l.price }
     }))
     setCustomerId(editSale.customerId)
-    setMethod(editSale.paymentMethod)
+    setPay(payFrom(editSale.payments, editSale.total - editSale.paid, accounts.data))
     setDiscountText(rsText(editSale.discount, true))
     setReceivedText(rsText(editSale.received, true))
-    setPaidNowText(rsText(editSale.paid, true))
     setNote(editSale.note)
-  }, [editSale, items.data])
+  }, [editSale, items.data, accounts.data])
 
   const sellable = useMemo(() => (items.data ?? []).filter((i) => i.kind !== 'ingredient' && i.showOnCounter), [items.data])
   const categories = useMemo(() => {
@@ -73,8 +75,8 @@ export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => 
   const update = (i: number, patch: Partial<CartLine>) => setCart((c) => c.map((l, k) => (k === i ? { ...l, ...patch } : l)))
   const remove = (i: number) => setCart((c) => c.filter((_, k) => k !== i))
   const clear = () => {
-    setCart([]); setCustomerId(null); setDiscountText(''); setReceivedText(''); setPaidNowText(''); setNote(''); setError(null)
-    setMethod((settings['sales.default_payment'] as PaymentMethod) || 'cash')
+    setCart([]); setCustomerId(null); setDiscountText(''); setReceivedText(''); setNote(''); setError(null)
+    setPay((p) => ({ ...newPay(defaultMode), bankId: p.bankId }))
   }
 
   const subtotal = cart.reduce((s, l) => s + lineTotal(l), 0)
@@ -82,37 +84,44 @@ export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => 
   const taxPct = Number(settings['sales.tax_percent'] ?? 0)
   const tax = Math.round(((subtotal - discount) * taxPct) / 100)
   const total = Math.max(0, subtotal - discount + tax)
-  const received = parseRs(receivedText, { emptyIsZero: true }) ?? 0
-  const change = received > total ? received - total : 0
+  const cashPart = payAmounts(pay, total).cash
+  const takesCash = pay.mode === 'cash' || pay.mode === 'split'
+  const received = takesCash ? parseRs(receivedText, { emptyIsZero: true }) ?? 0 : 0
+  const change = cashPart >= 0 && received > cashPart ? received - cashPart : 0
   const customer: Customer | undefined = customers.data?.find((c) => c.id === customerId)
 
   const save = async (print: boolean) => {
-    if (busy) return
+    if (saving.current) return
     if (!cart.length) return setError('Add items to the bill first')
     const d = parseRs(discountText, { emptyIsZero: true })
     if (d === null) return setError('Discount is not a valid amount')
-    if (method === 'cash' && receivedText && received < total) return setError('Cash received is less than the total')
-    const paid = method === 'credit' ? parseRs(paidNowText, { emptyIsZero: true }) : undefined
-    if (paid === null) return setError('Paid now is not a valid amount')
+    if (d > subtotal) return setError('The discount is more than the bill')
+    if (takesCash && receivedText.trim() && received < cashPart) return setError('Cash received is less than the cash to pay')
+    if (pay.mode === 'credit' && !customerId) return setError('Choose the customer whose khata this goes on')
+    if (!accounts.data) return setError('Please wait a moment and try again')
+    saving.current = true
     setBusy(true)
     setError(null)
     try {
+      const payments = payParts(pay, total, accounts.data)
       const sale = await api('sales.save', {
-        id: editSale?.id, date: editSale?.date, customerId, discount: d, paymentMethod: method, paid: paid ?? undefined,
-        received: method === 'cash' ? received : 0, note, lines: cart.map((l) => ({ itemId: l.itemId, qty: l.qty, price: l.price }))
+        id: editSale?.id, date: editSale?.date, customerId, discount: d, payments, received, note, lines: cart.map((l) => ({ itemId: l.itemId, qty: l.qty, price: l.price }))
       })
-      if (print) await api('sales.print', { id: sale.id }).catch((e) => setError(`Saved, but could not print: ${errorMessage(e)}`))
-      if (editSale) { onDone?.(); return }
+      if (editSale) { onDone?.(print ? sale.id : undefined); return }
       setLast(sale)
       clear()
+      // The bill is safe already, so the counter is free for the next customer while this one prints.
+      if (print) printBill(sale)
       items.reload()
       customers.reload()
     } catch (e) {
       setError(errorMessage(e))
     } finally {
+      saving.current = false
       setBusy(false)
     }
   }
+  const printBill = (s: Sale) => { api('sales.print', { id: s.id }).catch((e) => setError(`Bill #${s.no} is saved, but could not be printed. ${errorMessage(e)}`)) }
 
   // Keyboard: F2 = search, F9 = save, F10 = save & print, Esc in search clears it.
   useEffect(() => {
@@ -132,7 +141,9 @@ export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => 
         <div className="flex flex-wrap items-center gap-3 border-b border-stone-200 bg-white px-5 py-3">
           {!editSale && <h1 className="mr-2 text-lg font-semibold">New sale</h1>}
           <div ref={searchRef} onKeyDown={(e) => {
-            if (e.key === 'Enter' && shown.length) { add(shown[0]); setSearch('') }
+            // Enter adds the item found; with nothing typed it does nothing, so a stray Enter never adds an item.
+            const q = search.trim().toLowerCase()
+            if (e.key === 'Enter' && q && shown.length) { add(shown.find((i) => (i.code ?? '').toLowerCase() === q) ?? shown[0]); setSearch('') }
             if (e.key === 'Escape') setSearch('')
           }}>
             <SearchBox value={search} onChange={setSearch} placeholder="Search item or code (F2) — Enter adds" className="w-80" autoFocus={!editSale} />
@@ -173,15 +184,15 @@ export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => 
       {/* ------------------------------------------------ the bill */}
       <section className="flex w-[420px] shrink-0 flex-col border-l border-stone-200 bg-white">
         <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3">
-          <h2 className="font-semibold">{editSale ? `Edit bill #${editSale.no}` : 'Current bill'}</h2>
+          <h2 className="font-semibold">{editSale ? "Items on this bill" : "Current bill"}</h2>
           {cart.length > 0 && <button onClick={clear} className="text-xs text-stone-500 hover:text-red-600">Clear all</button>}
         </div>
-        <div className="thin-scroll flex-1 overflow-y-auto">
+        <div className="thin-scroll min-h-32 flex-1 overflow-y-auto">
           {last && (
             <div className="m-3 flex items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
               <CheckCircle2 size={20} className="shrink-0" />
               <div className="flex-1">Bill <b>#{last.no}</b> saved — {formatRs(last.total)}{last.change > 0 && <> · Change <b>{formatRs(last.change)}</b></>}</div>
-              <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => api('sales.print', { id: last.id }).catch((e) => setError(errorMessage(e)))}><Printer size={14} />Print</Button>
+              <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => printBill(last)}><Printer size={14} />Print</Button>
               <button aria-label="Dismiss" onClick={() => setLast(null)}><X size={16} /></button>
             </div>
           )}
@@ -209,20 +220,10 @@ export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => 
           </ul>
         </div>
 
-        <div className="space-y-3 border-t border-stone-200 bg-stone-50 p-4">
-          <div className="grid grid-cols-3 gap-1.5">
-            {PAYMENT_METHODS.map((m) => {
-              const Icon = METHOD_ICON[m.value]
-              return (
-                <button key={m.value} onClick={() => setMethod(m.value)}
-                  className={`flex items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-xs font-semibold ${method === m.value ? 'border-brand-600 bg-brand-600 text-white' : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100'}`}>
-                  <Icon size={14} />{m.label}
-                </button>
-              )
-            })}
-          </div>
+        <div className="thin-scroll min-h-0 space-y-2.5 overflow-y-auto border-t border-stone-200 bg-stone-50 px-4 pt-3 pb-2">
+          <PayPicker pay={pay} onChange={(p) => { setPay(p); setError(null) }} total={total} accounts={accounts.data ?? []} allowCredit />
           <div className="grid grid-cols-2 gap-2">
-            <label className="text-xs text-stone-600">Customer {method === 'credit' && <span className="text-red-600">*</span>}
+            <label className={`text-xs text-stone-600 ${canPrice ? '' : 'col-span-2'}`}>Customer {pay.mode === 'credit' && <span className="text-red-600">*</span>}
               <Select value={customerId ?? ''} onChange={(e) => setCustomerId(e.target.value ? Number(e.target.value) : null)} className="mt-0.5 py-1.5">
                 <option value="">Walk-in customer</option>
                 {customers.data?.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -233,17 +234,12 @@ export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => 
                 <Input value={discountText} onChange={(e) => setDiscountText(e.target.value)} inputMode="decimal" placeholder="0" className="mt-0.5 py-1.5" />
               </label>
             )}
-            {method === 'cash' && (
+            {takesCash && (
               <label className="text-xs text-stone-600">Cash received (Rs)
-                <Input value={receivedText} onChange={(e) => setReceivedText(e.target.value)} inputMode="decimal" placeholder={rsText(total)} className="mt-0.5 py-1.5" />
+                <Input value={receivedText} onChange={(e) => setReceivedText(e.target.value)} inputMode="decimal" placeholder={rsText(Math.max(0, cashPart))} className="mt-0.5 py-1.5" />
               </label>
             )}
-            {method === 'credit' && (
-              <label className="text-xs text-stone-600">Paid now (Rs)
-                <Input value={paidNowText} onChange={(e) => setPaidNowText(e.target.value)} inputMode="decimal" placeholder="0" className="mt-0.5 py-1.5" />
-              </label>
-            )}
-            <label className={`text-xs text-stone-600 ${canPrice || method !== 'card' ? 'col-span-2' : ''}`}>Note
+            <label className={`text-xs text-stone-600 ${takesCash ? '' : 'col-span-2'}`}>Note
               <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" className="mt-0.5 py-1.5" />
             </label>
           </div>
@@ -253,24 +249,23 @@ export function PosPage({ editSale, onDone }: { editSale?: Sale; onDone?: () => 
               {customer.creditLimit > 0 && <> · limit {formatRs(customer.creditLimit)}</>}
             </div>
           )}
+        </div>
+        {/* The total and the Save buttons always stay in view, however small the screen. */}
+        <div className="shrink-0 space-y-2 border-t border-stone-200 bg-stone-50 px-4 pt-2 pb-4">
           <dl className="space-y-0.5 text-sm">
-            <Row label="Subtotal" value={formatRs(subtotal)} />
+            {total !== subtotal && <Row label="Subtotal" value={formatRs(subtotal)} />}
             {discount > 0 && <Row label="Discount" value={`− ${formatRs(discount)}`} />}
             {tax > 0 && <Row label={`Tax ${taxPct}%`} value={formatRs(tax)} />}
             <div className="flex items-baseline justify-between pt-1">
               <dt className="text-base font-semibold">Total</dt>
               <dd className="text-2xl font-bold tabular-nums text-brand-700">{formatRs(total)}</dd>
             </div>
-            {method === 'cash' && change > 0 && <Row label="Change to return" value={formatRs(change)} strong />}
+            {change > 0 && <Row label="Change to return" value={formatRs(change)} strong />}
           </dl>
           <ErrorBox message={error} />
           <div className="grid grid-cols-2 gap-2">
-            {editSale
-              ? <Button variant="secondary" onClick={onDone}>Cancel</Button>
-              : <Button variant="secondary" disabled={busy || !cart.length} onClick={() => void save(true)}><Printer size={16} />Save &amp; print <kbd className="text-[10px] opacity-60">F10</kbd></Button>}
-            <Button disabled={busy || !cart.length} onClick={() => void save(false)} className="py-3 text-base">
-              <Save size={18} />{editSale ? 'Save changes' : 'Save'} {!editSale && <kbd className="text-[10px] opacity-70">F9</kbd>}
-            </Button>
+            <Button variant="secondary" disabled={busy || !cart.length} onClick={() => void save(false)} className="px-2 py-3"><Save size={17} />{editSale ? 'Save changes' : 'Save, no print'} <kbd className="text-[10px] opacity-60">F9</kbd></Button>
+            <Button disabled={busy || !cart.length} onClick={() => void save(true)} className="px-2 py-3"><Printer size={17} />Save &amp; print <kbd className="text-[10px] opacity-70">F10</kbd></Button>
           </div>
         </div>
       </section>
