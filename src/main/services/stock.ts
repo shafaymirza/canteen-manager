@@ -1,15 +1,16 @@
 import { QTY_SCALE, type Adjustment, type AdjustmentInput, type AdjustmentReason, type DateRange, type Movement, type StockCountInput, type StockRow, ADJUSTMENT_REASONS, reasonLabel } from '@shared/api'
 import { audit, getDb, nowIso, tx } from '../db/database'
 import { assert, date, DuplicateError, int, text } from './core'
+import { explode } from './recipes'
 
 type Source = 'purchase' | 'sale' | 'adjustment'
 
 // ---------------------------------------------------------------- movements & cost
 
-export function addMovement(itemId: number, day: string, qty: number, unitCost: number | null, source: Source, sourceId: number): void {
+export function addMovement(itemId: number, day: string, qty: number, unitCost: number | null, source: Source, sourceId: number, sale?: { lineId: number; cost: number | null }): void {
   if (qty === 0) return
-  getDb().prepare('INSERT INTO stock_movements (item_id, date, qty, unit_cost, source, source_id) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(itemId, day, qty, unitCost, source, sourceId)
+  getDb().prepare('INSERT INTO stock_movements (item_id, date, qty, unit_cost, source, source_id, line_id, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(itemId, day, qty, unitCost, source, sourceId, sale?.lineId ?? null, sale?.cost ?? null)
 }
 
 /** Deletes a document's movements; returns the items they touched. */
@@ -22,28 +23,75 @@ export function removeMovements(source: Source, sourceId: number): number[] {
 export const stockOf = (itemId: number): number =>
   (getDb().prepare('SELECT COALESCE(SUM(qty), 0) AS q FROM stock_movements WHERE item_id = ?').get(itemId) as { q: number }).q
 
+interface CostRow { id: number; qty: number; unit_cost: number | null; source: Source; source_id: number; line_id: number | null; cost: number | null }
+
 /**
- * Moving average cost, replayed over all of the item's movements in date order. Stock coming in
- * with a cost (purchases, opening stock) changes the average; stock going out does not.
+ * Moving average cost, replayed over all of the item's movements in date order (a day's purchases before its sales).
+ * Stock coming in with a cost (purchases, opening stock) changes the average; stock going out does not.
+ *
+ * Everything that went out is then given its cost again, so a purchase entered late, or a price corrected later, puts
+ * right the cost of the sales and wastage it affects. What went out before any cost was known takes the first one known.
  */
 export function recomputeCost(itemIds: Iterable<number>): void {
-  const rows = getDb().prepare('SELECT qty, unit_cost FROM stock_movements WHERE item_id = ? ORDER BY date, id')
-  const upd = getDb().prepare('UPDATE items SET avg_cost = ? WHERE id = ?')
+  const db = getDb()
+  const rows = db.prepare('SELECT id, qty, unit_cost, source, source_id, line_id, cost FROM stock_movements WHERE item_id = ? ORDER BY date, unit_cost IS NULL, id')
+  const start = db.prepare('SELECT start_cost FROM items WHERE id = ?')
+  const updItem = db.prepare('UPDATE items SET avg_cost = ? WHERE id = ?')
+  const updMove = db.prepare('UPDATE stock_movements SET cost = ? WHERE id = ?')
+  const updAdj = db.prepare("UPDATE adjustments SET value = ? WHERE id = ? AND reason <> 'opening'")
+  const updLine = db.prepare('UPDATE sale_lines SET cost = (SELECT COALESCE(ROUND(SUM(m.cost)), 0) FROM stock_movements m WHERE m.line_id = sale_lines.id) WHERE id = ?')
+  const lines = new Set<number>()
+
+  const setCost = (m: CostRow, cost: number | null): void => {
+    if (m.source === 'purchase' || m.unit_cost !== null) return
+    if (m.source === 'sale' && m.line_id === null) return
+    if (m.cost === cost || (m.cost !== null && cost !== null && Math.abs(m.cost - cost) < 0.005)) return
+    updMove.run(cost, m.id)
+    if (m.source === 'sale') lines.add(m.line_id!)
+    else updAdj.run(Math.sign(m.qty) * Math.round(cost ?? 0), m.source_id)
+  }
+
   for (const id of new Set(itemIds)) {
-    let qty = 0, value = 0, avg = -1
-    for (const m of rows.all(id) as { qty: number; unit_cost: number | null }[]) {
-      if (m.qty > 0) {
-        const cost = m.unit_cost ?? Math.max(avg, 0)
-        if (m.unit_cost === null && avg < 0) { qty += m.qty; continue } // no cost known yet
-        if (qty <= 0) { qty += m.qty; value = (qty * cost) / QTY_SCALE; avg = cost }
-        else { value += (m.qty * cost) / QTY_SCALE; qty += m.qty; avg = (value * QTY_SCALE) / qty }
+    let qty = 0, value = 0
+    let avg = (start.get(id) as { start_cost: number } | undefined)?.start_cost ?? 0 // 0 = not known
+    const waiting: CostRow[] = []
+    for (const m of rows.all(id) as CostRow[]) {
+      if (m.unit_cost !== null && m.qty > 0) {
+        if (qty <= 0 || avg <= 0) { qty += m.qty; avg = m.unit_cost; value = (qty * avg) / QTY_SCALE }
+        else { value += (m.qty * m.unit_cost) / QTY_SCALE; qty += m.qty; avg = (value * QTY_SCALE) / qty }
+        if (Math.round(avg) > 0) for (const w of waiting.splice(0)) setCost(w, (Math.abs(w.qty) * Math.round(avg)) / QTY_SCALE)
       } else {
         qty += m.qty
-        value = (qty * Math.max(avg, 0)) / QTY_SCALE
+        value = (qty * avg) / QTY_SCALE
+        if (Math.round(avg) > 0) setCost(m, (Math.abs(m.qty) * Math.round(avg)) / QTY_SCALE)
+        else waiting.push(m)
       }
     }
-    if (avg >= 0) upd.run(Math.round(avg), id)
+    for (const w of waiting) setCost(w, null)
+    updItem.run(Math.round(avg), id)
   }
+  for (const l of lines) updLine.run(l)
+}
+
+/**
+ * When a dish gets its recipe after it has already been sold: takes the ingredients for those sales out of stock and
+ * gives the sales their cost. An ingredient counted since then is left alone, as the count has already charged for it.
+ */
+export function applyRecipeToPastSales(dishId: number): void {
+  const db = getDb()
+  const sold = db.prepare(`SELECT l.id, l.qty, s.id AS sale_id, s.date FROM sale_lines l JOIN sales s ON s.id = l.sale_id
+    WHERE l.item_id = ? AND s.voided_at IS NULL AND l.cost = 0 AND NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.line_id = l.id)
+      AND NOT EXISTS (SELECT 1 FROM stock_movements m WHERE m.source = 'sale' AND m.source_id = s.id AND m.line_id IS NULL)`).all(dishId) as { id: number; qty: number; sale_id: number; date: string }[]
+  const counted = db.prepare('SELECT 1 FROM stock_counts WHERE item_id = ? AND date >= ?')
+  const touched = new Set<number>()
+  for (const l of sold) {
+    for (const [item, q] of explode(dishId, l.qty)) {
+      if (counted.get(item, l.date)) continue
+      addMovement(item, l.date, -q, null, 'sale', l.sale_id, { lineId: l.id, cost: null })
+      touched.add(item)
+    }
+  }
+  recomputeCost(touched)
 }
 
 export const avgCostOf = (itemId: number): number =>
@@ -145,7 +193,7 @@ export function saveAdjustment(actor: number, a: AdjustmentInput): Adjustment {
       const before = getAdjustment(id)
       assert(!before.voidedAt, 'This record has been voided')
       removeMovements('adjustment', id)
-      if (before.itemId !== item.id) recomputeCost([before.itemId])
+      recomputeCost([before.itemId])
     }
     const value = Math.round((qty * (unitCost ?? avgCostOf(item.id))) / QTY_SCALE)
     if (id) {
@@ -185,6 +233,7 @@ export function stockCount(actor: number, a: StockCountInput): number {
       const counted = int(c.counted, 'Counted quantity', { min: 0 })
       const recorded = (getDb().prepare('SELECT COALESCE(SUM(qty), 0) AS q FROM stock_movements WHERE item_id = ? AND date <= ?').get(c.itemId, day) as { q: number }).q
       const diff = counted - recorded
+      getDb().prepare('INSERT INTO stock_counts (item_id, date, counted, recorded, at) VALUES (?, ?, ?, ?, ?)').run(c.itemId, day, counted, recorded, nowIso())
       if (diff === 0) continue
       saveAdjustment(actor, { date: day, itemId: c.itemId, qty: diff, reason: 'count', note })
       changed++

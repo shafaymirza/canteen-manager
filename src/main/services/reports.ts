@@ -1,9 +1,11 @@
-import { QTY_SCALE, REPORTS, reasonLabel, type DashboardData, type DateRange, type ReportId, type ReportResult } from '@shared/api'
+import { REPORTS, reasonLabel, type DashboardData, type DateRange, type ReportId, type ReportResult } from '@shared/api'
 import { addDays, localDate } from '@shared/dates'
+import { formatDay, formatRs } from '@shared/format'
 import { getDb } from '../db/database'
 import { ENTRY_SQL, listAccounts } from './accounts'
 import { assert } from './core'
 import { listCustomers, listSuppliers } from './parties'
+import { listItems } from './catalog'
 import { stockLevels } from './stock'
 
 const one = <T>(sql: string, ...p: unknown[]): T => getDb().prepare(sql).get(...p) as T
@@ -21,6 +23,22 @@ const expensesTotal = (from: string, to: string): number =>
   one<{ t: number }>('SELECT COALESCE(SUM(amount), 0) AS t FROM expenses WHERE voided_at IS NULL AND date BETWEEN ? AND ?', from, to).t
 const adjustmentsTotal = (from: string, to: string): number =>
   one<{ t: number }>("SELECT COALESCE(SUM(value), 0) AS t FROM adjustments WHERE voided_at IS NULL AND reason <> 'opening' AND date BETWEEN ? AND ?", from, to).t
+
+/** Items sold whose cost is not (fully) known, which makes profit look too high, and what to do about each. */
+export function costProblems(from: string, to: string): { name: string; amount: number; fix: string }[] {
+  const items = new Map(listItems(true).map((i) => [i.id, i]))
+  return all<{ id: number; name: string; amount: number; bad: number }>(`
+    SELECT l.item_id AS id, i.name, SUM(l.amount) AS amount,
+           SUM(l.cost = 0 OR EXISTS (SELECT 1 FROM stock_movements m WHERE m.line_id = l.id AND m.cost IS NULL)) AS bad
+      FROM sale_lines l JOIN sales s ON s.id = l.sale_id JOIN items i ON i.id = l.item_id
+     WHERE ${LIVE} AND l.amount > 0 AND s.date BETWEEN ? AND ? GROUP BY l.item_id ORDER BY amount DESC`, from, to)
+    .filter((r) => r.bad > 0 || items.get(r.id)?.missingCosts.length)
+    .map((r) => {
+      const it = items.get(r.id)!
+      const fix = it.kind === 'dish' && !it.recipe.length ? 'add its recipe' : it.missingCosts.length ? `add the buying price of ${it.missingCosts.join(', ')}` : 'it was sold before its cost was entered'
+      return { name: r.name, amount: r.amount, fix }
+    })
+}
 
 /** Net sales (after discount, before tax) − cost of what was sold. */
 const grossProfit = (t: ReturnType<typeof salesTotals>): number => t.gross - t.discount - t.cost
@@ -60,7 +78,8 @@ export function dashboard(): DashboardData {
     topItems: all<{ name: string; qty: number; amount: number }>(`
       SELECT l.name, SUM(l.qty) AS qty, SUM(l.amount) AS amount FROM sale_lines l JOIN sales s ON s.id = l.sale_id
        WHERE ${LIVE} AND s.date = ? GROUP BY l.item_id ORDER BY amount DESC LIMIT 6`, today),
-    last7
+    last7,
+    costProblems: costProblems(monthStart, today).length
   }
 }
 
@@ -84,6 +103,16 @@ function finishSales(rows: Record<string, number | string>[], from: string, to: 
   const net = sum(rows, 'net')
   for (const r of rows) r['share'] = net ? Number(r['net']) / net : 0
   return { amount: sum(rows, 'amount'), discount, net, cost: sum(rows, 'cost'), profit: sum(rows, 'profit'), share: net ? 1 : 0 }
+}
+
+function profitNotes(from: string, to: string): ReportResult['notes'] {
+  const bad = costProblems(from, to)
+  const last = one<{ d: string | null }>('SELECT MAX(date) AS d FROM stock_counts WHERE date <= ?', to).d
+  return [
+    ...(bad.length ? [{ tone: 'warning' as const, title: `The profit below is too high: ${bad.length} item${bad.length === 1 ? ' was' : 's were'} sold without a complete cost. Fix in Items & menu:`,
+      lines: bad.map((b) => `${b.name} (${formatRs(b.amount)} sold): ${b.fix}`) }] : []),
+    ...(last === to ? [] : [{ tone: 'info' as const, title: last ? `Stock was last counted on ${formatDay(last)}. For the exact profit, do a stock count on the last day of the period.` : 'Stock has not been counted yet. The profit is a close estimate; a stock count on the last day of the period makes it exact.', lines: [] }])
+  ]
 }
 
 export function runReport(a: { id: ReportId } & DateRange): ReportResult {
@@ -216,7 +245,7 @@ export function runReport(a: { id: ReportId } & DateRange): ReportResult {
         { line: 'Net profit', amount: gp + adj - expTotal }
       ]
       return {
-        ...base, columns: [{ key: 'line', label: '', type: 'text' }, { key: 'amount', label: 'Amount', type: 'money' }], rows,
+        ...base, columns: [{ key: 'line', label: '', type: 'text' }, { key: 'amount', label: 'Amount', type: 'money' }], rows, notes: profitNotes(from, to),
         summary: [
           { label: 'Net sales', value: net, type: 'money' }, { label: 'Gross profit', value: gp, type: 'money' },
           { label: 'Gross margin', value: net ? gp / net : 0, type: 'pct' }, { label: 'Expenses', value: expTotal, type: 'money' },
@@ -246,20 +275,35 @@ export function runReport(a: { id: ReportId } & DateRange): ReportResult {
       }
     }
     case 'item_usage': {
-      const rows = all<Record<string, number | string>>(`
+      const raw = all<{ name: string; unit: string; opening: number; bought: number; expected: number; other: number; counted: number; cost: number; last: string | null }>(`
         SELECT i.name, u.short AS unit,
-               SUM(CASE WHEN m.source = 'purchase' THEN m.qty ELSE 0 END) AS bought,
-               -SUM(CASE WHEN m.source = 'sale' THEN m.qty ELSE 0 END) AS used,
-               -SUM(CASE WHEN m.source = 'adjustment' AND m.qty < 0 THEN m.qty ELSE 0 END) AS wasted,
-               SUM(CASE WHEN m.source = 'sale' THEN -m.qty ELSE 0 END) * i.avg_cost / ${QTY_SCALE} AS used_value
-          FROM stock_movements m JOIN items i ON i.id = m.item_id JOIN units u ON u.id = i.unit_id
-         WHERE m.date BETWEEN ? AND ? GROUP BY m.item_id ORDER BY used_value DESC, i.name`, from, to)
-      for (const r of rows) r['used_value'] = Math.round(Number(r['used_value']))
+               COALESCE(SUM(CASE WHEN m.date < @from THEN m.qty END), 0) AS opening,
+               COALESCE(SUM(CASE WHEN m.date >= @from AND (m.source = 'purchase' OR a.reason = 'opening') THEN m.qty END), 0) AS bought,
+               -COALESCE(SUM(CASE WHEN m.date >= @from AND m.source = 'sale' THEN m.qty END), 0) AS expected,
+               -COALESCE(SUM(CASE WHEN m.date >= @from AND a.reason NOT IN ('opening', 'count') THEN m.qty END), 0) AS other,
+               COALESCE(SUM(CASE WHEN m.date >= @from AND a.reason = 'count' THEN m.qty END), 0) AS counted,
+               -COALESCE(SUM(CASE WHEN m.date >= @from AND a.reason = 'count' THEN a.value END), 0) AS cost,
+               (SELECT MAX(c.date) FROM stock_counts c WHERE c.item_id = i.id AND c.date BETWEEN @from AND @to) AS last
+          FROM items i JOIN units u ON u.id = i.unit_id LEFT JOIN stock_movements m ON m.item_id = i.id AND m.date <= @to
+               LEFT JOIN adjustments a ON m.source = 'adjustment' AND a.id = m.source_id
+         WHERE i.kind <> 'dish' GROUP BY i.id`, { from, to })
+      const rows = raw.filter((r) => r.opening || r.bought || r.expected || r.other || r.counted || r.last).map((r) => ({
+        name: r.name, unit: r.unit, opening: r.opening, bought: r.bought, expected: r.expected, other: r.other,
+        left: r.opening + r.bought - r.expected - r.other + r.counted,
+        // Only a count shows what was really used.
+        actual: r.last ? r.expected + r.other - r.counted : null, extra: r.last ? 0 - r.counted : null, cost: r.last ? r.cost : null, last: r.last
+      })).sort((x, y) => (y.cost ?? -Infinity) - (x.cost ?? -Infinity) || x.name.localeCompare(y.name))
+      const extra = sum(rows, 'cost')
+      const uncounted = rows.filter((r) => !r.last).length
       return {
         ...base,
-        columns: [{ key: 'name', label: 'Item', type: 'text' }, { key: 'unit', label: 'Unit', type: 'text' }, { key: 'bought', label: 'Bought', type: 'qty' },
-          { key: 'used', label: 'Used in sales', type: 'qty' }, { key: 'wasted', label: 'Wasted / out', type: 'qty' }, { key: 'used_value', label: 'Value used (approx.)', type: 'money' }],
-        rows, totals: { name: 'Total', used_value: sum(rows, 'used_value') }
+        columns: [{ key: 'name', label: 'Item', type: 'text' }, { key: 'unit', label: 'Unit', type: 'text' }, { key: 'opening', label: 'At start', type: 'qty' },
+          { key: 'bought', label: 'Bought', type: 'qty' }, { key: 'expected', label: 'Should be used (recipes)', type: 'qty' }, { key: 'other', label: 'Wasted / staff', type: 'qty' },
+          { key: 'left', label: 'Left', type: 'qty' }, { key: 'actual', label: 'Really used', type: 'qty' }, { key: 'extra', label: 'Extra used', type: 'qty' },
+          { key: 'cost', label: 'Extra cost', type: 'money' }, { key: 'last', label: 'Counted on', type: 'date' }],
+        rows, totals: { name: 'Total', cost: extra },
+        notes: [{ tone: 'info', title: 'Extra used is what the stock count found missing beyond the recipes and recorded wastage: spills, big portions, waste or theft. Extra cost is already taken off your profit.',
+          lines: uncounted ? [`${uncounted} item(s) were not counted in this period, so their real usage is not known. Use Stock > Stock count.`] : [] }]
       }
     }
     case 'adjustments': {

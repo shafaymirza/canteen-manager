@@ -5,7 +5,8 @@ import { getSetting } from './admin'
 import { checkParts, partsOf, setEntries, sumParts, voidEntries } from './accounts'
 import { AppError, assert, date, DuplicateError, hasPermission, int, money, text } from './core'
 import { customerBalance } from './parties'
-import { addMovement, recomputeCost, removeMovements, stockOf } from './stock'
+import { explode } from './recipes'
+import { addMovement, avgCostOf, recomputeCost, removeMovements, stockOf } from './stock'
 
 const lineAmount = (qty: number, price: number): number => Math.round((qty * price) / QTY_SCALE)
 const nextNo = (table: 'sales' | 'purchases'): number => (getDb().prepare(`SELECT COALESCE(MAX(no), 0) + 1 AS n FROM ${table}`).get() as { n: number }).n
@@ -57,7 +58,13 @@ export function savePurchase(actor: number, a: PurchaseInput): Purchase {
     const unitCost = money(l.unitCost, `Cost of ${it.name}`)
     assert(!seen.has(l.itemId), `${it.name} is on this purchase twice. Put it on one line.`)
     seen.add(l.itemId)
-    return { itemId: l.itemId, qty, unitCost, amount: lineAmount(qty, unitCost) }
+    let amount = lineAmount(qty, unitCost)
+    if (l.amount !== undefined) {
+      const typed = money(l.amount, `Total of ${it.name}`)
+      assert(Math.abs(typed - amount) <= qty / QTY_SCALE / 2 + 1, `The total of ${it.name} does not match its quantity and price`)
+      amount = typed
+    }
+    return { itemId: l.itemId, qty, unitCost, amount }
   })
   const total = lines.reduce((s, l) => s + l.amount, 0)
   const parts = checkParts(a.payments, 'purchase', a.id)
@@ -148,37 +155,25 @@ export function listSales(a: DateRange & { search?: string }): SaleListRow[] {
   }))
 }
 
-interface PreparedLine { itemId: number; name: string; qty: number; price: number; amount: number; cost: number; uses: Map<number, number> }
+interface PreparedLine { itemId: number; name: string; qty: number; price: number; amount: number; cost: number; uses: Map<number, number>; costs: Map<number, number> }
 
 function prepareLines(input: SaleInput['lines'], editing: boolean): PreparedLine[] {
   assert(Array.isArray(input) && input.length > 0, 'Add at least one item to the bill')
   const canChangePrice = hasPermission('sales.price_change')
   return input.map((l) => {
-    const it = getDb().prepare('SELECT id, name, kind, sale_price, is_active, avg_cost FROM items WHERE id = ?').get(l.itemId) as
-      { id: number; name: string; kind: string; sale_price: number; is_active: number; avg_cost: number } | undefined
+    const it = getDb().prepare('SELECT id, name, kind, is_prep, sale_price, is_active FROM items WHERE id = ?').get(l.itemId) as
+      { id: number; is_prep: number; name: string; kind: string; sale_price: number; is_active: number } | undefined
     assert(it, 'An item on the bill no longer exists')
     assert(it.kind !== 'ingredient', `${it.name} is an ingredient and cannot be sold. Change it to a ready item to sell it.`)
+    assert(!it.is_prep, `${it.name} is a kitchen batch and cannot be sold by itself`)
     assert(it.is_active || editing, `${it.name} is not on sale any more`)
     const qty = int(l.qty, `Quantity of ${it.name}`, { min: 1, max: 1e9 })
     const price = money(l.price, `Price of ${it.name}`)
     if (price !== it.sale_price && !canChangePrice && !editing) throw new AppError(`You are not allowed to change the price of ${it.name}`)
-    const uses = new Map<number, number>()
-    let cost = 0
-    if (it.kind === 'ready') {
-      uses.set(it.id, qty)
-      cost = Math.round((qty * it.avg_cost) / QTY_SCALE)
-    } else {
-      const recipe = getDb().prepare('SELECT r.item_id, r.qty, i.avg_cost FROM recipe_lines r JOIN items i ON i.id = r.item_id WHERE r.dish_id = ?').all(it.id) as
-        { item_id: number; qty: number; avg_cost: number }[]
-      let c = 0
-      for (const r of recipe) {
-        const use = Math.round((r.qty * qty) / QTY_SCALE)
-        uses.set(r.item_id, (uses.get(r.item_id) ?? 0) + use)
-        c += (use * r.avg_cost) / QTY_SCALE
-      }
-      cost = Math.round(c)
-    }
-    return { itemId: it.id, name: it.name, qty, price, amount: lineAmount(qty, price), cost, uses }
+    const uses = it.kind === 'ready' ? new Map([[it.id, qty]]) : explode(it.id, qty)
+    const costs = new Map([...uses].map(([id, q]) => [id, (q * avgCostOf(id)) / QTY_SCALE]))
+    const cost = Math.round([...costs.values()].reduce((s, c) => s + c, 0))
+    return { itemId: it.id, name: it.name, qty, price, amount: lineAmount(qty, price), cost, uses, costs }
   })
 }
 
@@ -245,8 +240,8 @@ export function saveSale(actor: number, a: SaleInput): Sale {
         .run(nextNo('sales'), day, nowIso(), customerId, subtotal, discount, tax, total, paid, received, note, actor, nowIso(), nowIso()).lastInsertRowid)
     }
     for (const l of lines) {
-      getDb().prepare('INSERT INTO sale_lines (sale_id, item_id, name, qty, price, amount, cost) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, l.itemId, l.name, l.qty, l.price, l.amount, l.cost)
-      for (const [item, q] of l.uses) { addMovement(item, day, -q, null, 'sale', id); touched.push(item) }
+      const lineId = Number(getDb().prepare('INSERT INTO sale_lines (sale_id, item_id, name, qty, price, amount, cost) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, l.itemId, l.name, l.qty, l.price, l.amount, l.cost).lastInsertRowid)
+      for (const [item, q] of l.uses) { addMovement(item, day, -q, null, 'sale', id, { lineId, cost: l.costs.get(item) || null }); touched.push(item) }
     }
     setEntries('sale', id, day, parts, 1)
     if (editing) recomputeCost(touched)

@@ -92,7 +92,17 @@ export interface Item {
   isActive: boolean
   showOnCounter: boolean
   sort: number
+  /** A kitchen batch (gravy, marinated chicken): a dish used in other recipes, not sold. */
+  isPrep: boolean
+  /** How many servings (thousandths) the recipe makes. */
+  recipeYield: number
   recipe: RecipeLine[]
+  /** Buying price typed on the item, used until the first purchase. */
+  startCost: number
+  /** True once a purchase or opening stock sets the cost. */
+  costFromPurchases: boolean
+  /** What still has no cost, so this item's cost is too low. Empty when the cost is complete. */
+  missingCosts: string[]
 }
 
 export interface ItemInput {
@@ -109,6 +119,9 @@ export interface ItemInput {
   sort?: number
   /** Dishes only. */
   recipe?: { itemId: number; qty: number }[]
+  recipeYield?: number
+  isPrep?: boolean
+  startCost?: number
 }
 
 // ---------------------------------------------------------------- parties
@@ -133,7 +146,8 @@ export interface Purchase {
 }
 export interface PurchaseInput {
   id?: number; date: string; supplierId: number | null; billNo: string; payments: PaymentPart[]; note: string; allowDuplicate?: boolean
-  lines: { itemId: number; qty: number; unitCost: number }[]
+  /** `amount` is the line total as typed, when the price per unit was worked out from it (it may be a paisa or so off qty x unitCost). */
+  lines: { itemId: number; qty: number; unitCost: number; amount?: number }[]
 }
 
 // ---------------------------------------------------------------- cash & bank accounts
@@ -258,6 +272,8 @@ export interface DashboardData {
   lowStock: StockRow[]
   topItems: { name: string; qty: number; amount: number }[]
   last7: { date: string; sales: number; profit: number }[]
+  /** Items sold this month whose cost is not known, so the profit looks too high. */
+  costProblems: number
 }
 
 export type ColumnType = 'text' | 'money' | 'qty' | 'int' | 'date' | 'pct'
@@ -269,6 +285,7 @@ export interface ReportResult {
   rows: Record<string, string | number | null>[]
   totals?: Record<string, string | number | null>
   summary?: { label: string; value: number; type: ColumnType; strong?: boolean }[]
+  notes?: { tone: 'warning' | 'info'; title: string; lines: string[] }[]
 }
 export type ReportId =
   | 'daily_sales' | 'sales_by_item' | 'sales_by_category' | 'sales_by_payment' | 'sales_by_user'
@@ -286,7 +303,7 @@ export const REPORTS: { id: ReportId; label: string; group: 'Sales' | 'Profit' |
   { id: 'account_book', label: 'Cash & bank book', group: 'Cash & banks', dated: true },
   { id: 'stock_valuation', label: 'Stock valuation', group: 'Stock', dated: false },
   { id: 'reorder', label: 'Low stock / reorder list', group: 'Stock', dated: false },
-  { id: 'item_usage', label: 'Ingredient usage', group: 'Stock', dated: true },
+  { id: 'item_usage', label: 'Expected vs actual usage', group: 'Stock', dated: true },
   { id: 'adjustments', label: 'Wastage & adjustments', group: 'Stock', dated: true },
   { id: 'purchases', label: 'Purchases register', group: 'Purchases', dated: true },
   { id: 'purchases_by_supplier', label: 'Purchases by supplier', group: 'Purchases', dated: true },
@@ -332,6 +349,8 @@ export interface ApiMap {
   'items.list': M<{ includeInactive?: boolean } | void, Item[]>
   'items.get': M<{ id: number }, Item>
   'items.save': M<ItemInput, Item>
+  /** The canteen's ready-made menu: is it still on offer, and add or hide it. */
+  'items.starter': M<{ action: 'add' | 'hide' } | void, { offered: boolean; added: number }>
   'items.bulkPrice': M<{ itemIds: number[]; mode: 'percent' | 'amount'; value: number; roundTo: number }, number>
 
   'suppliers.list': M<{ includeInactive?: boolean } | void, Supplier[]>

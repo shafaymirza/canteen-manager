@@ -10,14 +10,14 @@ See [DESIGN.md](DESIGN.md) for the full design.
 | Area | Features |
 |---|---|
 | **Counter (POS)** | Tap-to-sell item tiles by category, search or short code (F2), quantity +/−, price change and discount (if allowed), Cash / Bank / Cash + Bank / Khata, change calculation, 80 mm / 58 mm / A4 receipts, F9 save without printing, F10 save & print |
-| **Menu & recipes** | Ready items (cold drinks, chips), dishes made from recipes (tea, samosa, biryani), ingredients. Cost per serving and margin shown live. Bulk price change by % or rupees |
+| **Menu & recipes** | Ready items (cold drinks, chips), dishes made from recipes (tea, samosa, biryani), ingredients. Recipes in grams and ml, for one serving or a whole pot; kitchen batches (gravy, marinated chicken). Cost and profit per serving shown live; warns when a cost is missing, so profit is never overstated unnoticed. One-click starter menu. Bulk price change by % or rupees |
 | **Stock** | Live stock from every movement, low-stock alerts, full history per item, moving-average cost |
 | **Purchases** | Stock-in from suppliers or the market, pays now or on credit; last cost filled in automatically |
 | **Wastage & counts** | Spoiled, damaged, expired, staff meal, kitchen use; physical stock count posts the differences; opening stock |
 | **Cash & banks** | Any number of banks, each with its balance and statement; move money between cash and banks; owner adds or takes out money. Every sale, purchase, expense and payment says which account it used, and can be part cash and part bank |
 | **No duplicates** | The same bank, item, customer, supplier or supplier bill cannot be entered twice; a payment, expense or similar entry that looks repeated is questioned first |
 | **Money** | Expenses by category, customer khata with credit limits and statements, supplier balances and statements, payments |
-| **Reports** | Daily sales, sales by item / category / payment / cashier, profit & loss, stock valuation, reorder list, ingredient usage, wastage, purchases, expenses, balances. Print, PDF, Excel (CSV) |
+| **Reports** | Daily sales, sales by item / category / payment / cashier, profit & loss, stock valuation, reorder list, expected vs actual usage, wastage, purchases, expenses, balances. Print, PDF, Excel (CSV) |
 | **Control** | Users and editable roles/permissions, audit log, idle sign-out, settings, daily automatic backups with restore |
 
 Everything is editable from the app: items, prices, recipes, categories, units, suppliers, customers,
@@ -33,7 +33,7 @@ npm run dev          # run with live reload
 npm run demo         # run with sample data (separate demo database)
 npm run typecheck    # strict TypeScript, both sides
 npm run selftest     # back-end checks against a throwaway database
-npm run dist         # Windows installer → release\Canteen-Manager-Setup-1.1.0.exe
+npm run dist         # Windows installer → release\Canteen-Manager-Setup-1.2.0.exe
 ```
 
 Screen test on a fresh demo (opens every page, makes sales, purchases and payments, checks the results, saves PNGs and log.txt):

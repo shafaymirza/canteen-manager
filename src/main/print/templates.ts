@@ -87,13 +87,15 @@ export function reportHtml(r: ReportResult, s: SettingsMap): string {
     tfoot td { font-weight: 700; border-top: 2px solid #1c1917; border-bottom: none; }
     .sum { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
     .sum div { border: 1px solid #d6d3d1; border-radius: 6px; padding: 6px 10px; } .sum b { display: block; font-size: 13px; }
+    .note { border: 1px solid #a8a29e; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
     .foot { margin-top: 14px; color: #78716c; font-size: 9px; display: flex; justify-content: space-between; }`
   const num = (t: string) => t !== 'text' && t !== 'date'
   const head = r.columns.map((c) => `<th class="${num(c.type) ? 'n' : ''}">${esc(c.label)}</th>`).join('')
   const rows = r.rows.map((row) => `<tr>${r.columns.map((c) => `<td class="${num(c.type) ? 'n' : ''}">${esc(formatCell(row[c.key], c.type))}</td>`).join('')}</tr>`).join('')
   const totals = r.totals ? `<tfoot><tr>${r.columns.map((c) => `<td class="${num(c.type) ? 'n' : ''}">${esc(formatCell(r.totals![c.key], c.type))}</td>`).join('')}</tr></tfoot>` : ''
   const summary = r.summary ? `<div class="sum">${r.summary.map((x) => `<div>${esc(x.label)}<b>${esc(formatCell(x.value, x.type))}</b></div>`).join('')}</div>` : ''
-  const body = `<h1>${esc(s['business.name'])}</h1><h2>${esc(r.title)}</h2><div class="sub">${esc(r.subtitle)}</div>${summary}
+  const notes = (r.notes ?? []).map((n) => `<div class="note"><b>${esc(n.title)}</b>${n.lines.map((l) => `<div>${esc(l)}</div>`).join('')}</div>`).join('')
+  const body = `<h1>${esc(s['business.name'])}</h1><h2>${esc(r.title)}</h2><div class="sub">${esc(r.subtitle)}</div>${notes}${summary}
     <table><thead><tr>${head}</tr></thead><tbody>${rows || `<tr><td colspan="${r.columns.length}">Nothing in this period.</td></tr>`}</tbody>${totals}</table>
     <div class="foot"><span>Printed ${esc(formatDateTime(new Date().toISOString()))}</span><span>${esc(DEVELOPER_CREDIT)}</span></div>`
   return page(r.title, css, body)

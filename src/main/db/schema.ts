@@ -275,6 +275,28 @@ const MIGRATIONS: string[] = [
   UPDATE settings SET value = '"bank"' WHERE key = 'sales.default_payment' AND value = '"card"';
   DELETE FROM settings WHERE key = 'receipt.auto_print';
   INSERT OR IGNORE INTO role_permissions (role_id, permission) SELECT role_id, 'accounts.manage' FROM role_permissions WHERE permission = 'reports.view';
+  `,
+  /* 3: kitchen batches, recipes that make several servings, buying prices, and a cost on every stock movement */ `
+  ALTER TABLE items ADD COLUMN is_prep INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE items ADD COLUMN recipe_yield INTEGER NOT NULL DEFAULT 1000;
+  -- The price typed on the item itself, used until the first purchase.
+  ALTER TABLE items ADD COLUMN start_cost INTEGER NOT NULL DEFAULT 0;
+  -- What each movement out was worth (paisa), kept up to date when purchase prices are entered late or corrected; NULL = not known yet.
+  -- line_id is the bill line it belongs to. Sales made before this version have none, and keep the cost they were saved with.
+  ALTER TABLE stock_movements ADD COLUMN cost REAL;
+  ALTER TABLE stock_movements ADD COLUMN line_id INTEGER;
+  CREATE INDEX movements_line ON stock_movements(line_id);
+  -- Every item counted, including those that matched.
+  CREATE TABLE stock_counts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id),
+    date TEXT NOT NULL,
+    counted INTEGER NOT NULL,
+    recorded INTEGER NOT NULL,
+    at TEXT NOT NULL
+  );
+  CREATE INDEX counts_item ON stock_counts(item_id, date);
+  INSERT INTO stock_counts (item_id, date, counted, recorded, at) SELECT item_id, date, 0, -qty, created_at FROM adjustments WHERE reason = 'count' AND voided_at IS NULL;
   `
 ]
 

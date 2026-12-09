@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { FileDown, FileSpreadsheet, Printer } from 'lucide-react'
+import { AlertTriangle, FileDown, Info, FileSpreadsheet, Printer } from 'lucide-react'
 import { REPORTS, type ReportId } from '@shared/api'
 import { api, errorMessage } from '../lib/api'
 import { useLoad } from '../lib/hooks'
@@ -45,6 +45,12 @@ export function ReportsPage() {
         {def.dated && <div className="mb-4"><DateRangeFilter value={range} onChange={setRange} /></div>}
         <Notice message={notice} />
         <ErrorBox message={error ?? rep.error} />
+        {rep.data?.notes?.map((n) => (
+          <div key={n.title} className={`mt-3 flex gap-3 rounded-lg border p-3 text-sm ${n.tone === 'warning' ? 'border-amber-300 bg-amber-50 text-amber-950' : 'border-sky-200 bg-sky-50 text-sky-950'}`}>
+            {n.tone === 'warning' ? <AlertTriangle size={18} className="mt-0.5 shrink-0" /> : <Info size={18} className="mt-0.5 shrink-0" />}
+            <div><div className={n.tone === 'warning' ? 'font-semibold' : ''}>{n.title}</div>{n.lines.length > 0 && <ul className="mt-1 list-disc pl-5">{n.lines.map((l) => <li key={l}>{l}</li>)}</ul>}</div>
+          </div>
+        ))}
         {rep.data?.summary && (
           <div className="my-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
             {rep.data.summary.map((s) => (
@@ -66,7 +72,7 @@ export function ReportsPage() {
                     <tr key={i} className={strong ? 'bg-stone-50 font-semibold' : ''}>
                       {rep.data!.columns.map((c) => {
                         const v = r[c.key]
-                        return <Td key={c.key} className={`${num(c.type) ? 'whitespace-nowrap text-right tabular-nums' : c.type === 'date' ? 'whitespace-nowrap' : ''} ${typeof v === 'number' && v < 0 && c.type === 'money' ? 'text-red-600' : ''}`}>{formatCell(v, c.type)}</Td>
+                        return <Td key={c.key} className={`${num(c.type) ? 'whitespace-nowrap text-right tabular-nums' : c.type === 'date' ? 'whitespace-nowrap' : ''} ${typeof v === 'number' && ((v < 0 && c.type === 'money') || (id === 'item_usage' && c.key === 'cost' && v > 0)) ? 'text-red-600' : ''}`}>{formatCell(v, c.type)}</Td>
                       })}
                     </tr>
                   )

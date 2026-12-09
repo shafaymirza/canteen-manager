@@ -20,6 +20,7 @@ import {
   supplierStatement, voidExpense, voidPayment
 } from './services/parties'
 import { dashboard, runReport } from './services/reports'
+import { starterMenu } from './services/starter'
 import { listAdjustments, saveAdjustment, stockCount, stockLevels, stockMovements, voidAdjustment } from './services/stock'
 import { REPORTS } from '@shared/api'
 
@@ -75,6 +76,7 @@ const handlers: { [K in ApiMethod]: Handler<K> } = {
   'items.list': { access: 'user', run: (a) => listItems(a ? !!a.includeInactive : false) },
   'items.get': { access: 'user', run: (a) => getItem(a.id) },
   'items.save': { access: 'items.manage', run: (a, actor) => saveItem(actor, a) },
+  'items.starter': { access: 'items.manage', run: (a, actor) => starterMenu(actor, a ? a.action : undefined) },
   'items.bulkPrice': { access: 'items.manage', run: (a, actor) => bulkPrice(actor, a) },
 
   'suppliers.list': { access: ['suppliers.manage', 'purchases.manage', 'payments.manage'], run: (a) => listSuppliers(a ? !!a.includeInactive : false) },

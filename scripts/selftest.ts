@@ -17,9 +17,11 @@ import { requirePermission, setCurrentUser } from '../src/main/services/core'
 import { getSale, savePurchase, saveSale, voidPurchase, voidSale } from '../src/main/services/documents'
 import { customerStatement, listCustomers, listSuppliers, saveCustomer, savePayment, saveSupplier, supplierStatement, voidPayment, saveExpense } from '../src/main/services/parties'
 import { dashboard, runReport } from '../src/main/services/reports'
-import { saveAdjustment, stockCount, stockOf, voidAdjustment, stockMovements } from '../src/main/services/stock'
+import { saveAdjustment, stockCount, stockLevels, stockOf, voidAdjustment, stockMovements } from '../src/main/services/stock'
 import { receiptHtml, reportCsv, reportHtml } from '../src/main/print/templates'
 import { getAllSettings } from '../src/main/services/admin'
+import { listItems } from '../src/main/services/catalog'
+import { addStarterMenu, starterMenu } from '../src/main/services/starter'
 import { seedDemo } from '../src/main/demo'
 
 let passed = 0
@@ -277,6 +279,127 @@ try {
   setCurrentUser(null)
   closeDatabase()
 
+  // ------------------------------------------------------------ costing: worked out by hand, in rupees
+  {
+    openDatabase(join(dir, 'cost.db'))
+    seedDefaults()
+    const me = setupOwner({ canteenName: 'C', fullName: 'O', username: 'o', password: 'secret123' }).id
+    const db = getDb()
+    const u = (s: string) => (db.prepare('SELECT id FROM units WHERE short = ?').get(s) as { id: number }).id
+    const cash = accountOptions()[0].id
+    const R = (n: number) => Math.round(n * 100)
+    const day1 = '2026-01-01', day2 = '2026-01-02', day3 = '2026-01-03'
+    const base = { categoryId: null, reorderLevel: 0, isActive: true }
+    const ing = (name: string, unit: string, startCost = 0) => saveItem(me, { ...base, name, kind: 'ingredient', unitId: u(unit), salePrice: 0, showOnCounter: false, startCost: R(startCost) }).id
+    const dish = (name: string, price: number, recipe: [number, number][], extra = {}) => saveItem(me, { ...base, name, kind: 'dish', unitId: u('plate'), salePrice: R(price), showOnCounter: price > 0, recipe: recipe.map(([itemId, q]) => ({ itemId, qty: Q(q) })), ...extra }).id
+    const buy = (date: string, itemId: number, qty: number, cost: number, id?: number) => savePurchase(me, { id, date, supplierId: null, billNo: '', payments: [{ accountId: cash, amount: R(qty * cost) }], note: '', allowDuplicate: true, lines: [{ itemId, qty: Q(qty), unitCost: R(cost) }] })
+    const sell = (date: string, itemId: number, qty: number) => { const p = getItem(itemId).salePrice; return saveSale(me, { date, customerId: null, discount: 0, payments: [{ accountId: cash, amount: p * qty }], lines: [{ itemId, qty: Q(qty), price: p }] }) }
+    const cost = (id: number) => getSale(id).cost
+    const pl = (line: string, from = day1, to = day3) => (runReport({ id: 'profit_loss', from, to }).rows.find((r) => r['line'] === line)?.['amount'] ?? null) as number | null
+    const warn = (from = day1, to = day3) => runReport({ id: 'profit_loss', from, to }).notes!.filter((n) => n.tone === 'warning').flatMap((n) => n.lines)
+
+    const bun = ing('Bun', 'pc'), fillet = ing('Fillet', 'pc'), oil = ing('Oil', 'L')
+    const zinger = dish('Zinger', 380, [[bun, 1], [fillet, 1], [oil, 0.05]])
+    check('missing costs are named', getItem(zinger).missingCosts.join() === 'Bun,Fillet,Oil', getItem(zinger).missingCosts)
+
+    // Sold before any price is known: warned, then put right by itself.
+    const early = sell(day1, zinger, 2)
+    check('sale with no known cost', early.cost === 0)
+    check('profit report warns', warn().length === 1 && /Zinger.*Bun, Fillet, Oil/.test(warn()[0]), warn())
+    check('dashboard counts the problem', dashboard().costProblems === 0 && runReport({ id: 'profit_loss', from: day2, to: day3 }).notes!.every((n) => n.tone === 'info'))
+    buy(day1, bun, 10, 30); buy(day1, fillet, 10, 130)
+    check('still warns about the oil', /buying price of Oil$/.test(warn()[0]), warn())
+    const oilBill = buy(day1, oil, 10, 600)
+    check('early sale gets its cost: 2 x (30 + 130 + 0.05 x 600)', cost(early.id) === R(380), cost(early.id))
+    check('warning gone', warn().length === 0, warn())
+    check('profit 760 - 380', pl('Gross profit') === R(380))
+    check('cost shown on the menu', getItem(zinger).unitCost === R(190) && !getItem(zinger).missingCosts.length)
+
+    // A wrong price corrected later.
+    buy(day1, oil, 10, 500, oilBill.id)
+    check('corrected price corrects past sales: 2 x 185', cost(early.id) === R(370), cost(early.id))
+    // A dearer purchase changes later sales only: buns (8 x 30 + 8 x 40) / 16 = 35
+    buy(day2, bun, 8, 40)
+    const late = sell(day2, zinger, 1)
+    check('new average cost from the new purchase: 35 + 130 + 25', cost(late.id) === R(190), cost(late.id))
+    check('earlier sale keeps its own cost', cost(early.id) === R(370))
+
+    // Kitchen batch inside a dish, and a recipe that makes many servings.
+    const tikka = dish('Tikka', 0, [[fillet, 4], [oil, 0.2]], { isPrep: true, recipeYield: Q(2) })           // (520 + 100) / 2 = 310 each
+    const wrap = dish('Wrap', 250, [[tikka, 0.1], [bun, 1]])                                                    // 31 + 35 = 66
+    check('batch cost per unit', getItem(tikka).unitCost === R(310), getItem(tikka).unitCost)
+    check('dish made from a batch', getItem(wrap).unitCost === R(66), getItem(wrap).unitCost)
+    const f0 = stockOf(fillet), o0 = stockOf(oil), b0 = stockOf(bun)
+    const wr = sell(day2, wrap, 2)
+    check('selling it uses the raw ingredients', f0 - stockOf(fillet) === Q(0.4) && o0 - stockOf(oil) === Q(0.02) && b0 - stockOf(bun) === Q(2))
+    check('and records their cost', cost(wr.id) === R(132), cost(wr.id))
+    const soup = dish('Soup', 200, [[fillet, 5], [oil, 0.5]], { recipeYield: Q(10) })                           // (650 + 250) / 10 = 90
+    check('recipe for 10 cups, cost per cup', getItem(soup).unitCost === R(90), getItem(soup).unitCost)
+    check('selling 3 cups', cost(sell(day2, soup, 3).id) === R(270))
+    throws('a batch cannot be sold', () => saveSale(me, { customerId: null, discount: 0, payments: [], lines: [{ itemId: tikka, qty: 1000, price: 0 }] }), /batch/)
+    throws('a batch cannot contain itself', () => saveItem(me, { ...getItem(tikka), recipe: [{ itemId: tikka, qty: 1 }] }), /own recipe/)
+    const gravy = dish('Gravy', 0, [[tikka, 1]], { isPrep: true })
+    throws('nor in a circle', () => saveItem(me, { ...getItem(tikka), recipe: [{ itemId: gravy, qty: 1 }] }), /own recipe/)
+    throws('a dish cannot go in a recipe', () => dish('Bad', 1, [[wrap, 1]]), /is a dish/)
+    throws('the unit of a used ingredient is fixed', () => saveItem(me, { ...getItem(oil), unitId: u('kg') }), /unit cannot change/)
+
+    // A dish sold without a recipe, which is added afterwards.
+    const tea = dish('Tea', 60, [])
+    const t1 = sell(day2, tea, 4)
+    check('no recipe warns', warn().some((l) => /Tea.*recipe/.test(l)), warn())
+    const before = stockOf(oil)
+    saveItem(me, { ...getItem(tea), recipe: [{ itemId: oil, qty: Q(0.01) }] })
+    check('adding the recipe puts past sales right', cost(t1.id) === R(20) && before - stockOf(oil) === Q(0.04), [cost(t1.id), before - stockOf(oil)])
+    check('no warnings left', warn().length === 0, warn())
+
+    // A buying price typed on the item counts until the first purchase.
+    const box = ing('Box', 'pc', 15)
+    const fries = dish('Fries', 100, [[box, 1]])
+    const fr = sell(day2, fries, 1)
+    check('typed buying price is used', cost(fr.id) === R(15) && getItem(box).costFromPurchases === false)
+    buy(day3, box, 10, 18)
+    check('then the purchase takes over, for later sales', cost(sell(day3, fries, 1).id) === R(18) && cost(fr.id) === R(15) && getItem(box).costFromPurchases)
+
+    // The oil: what was really used, found by counting.
+    const expect = stockOf(oil)
+    stockCount(me, { date: day3, note: '', counts: [{ itemId: oil, counted: expect - Q(1.5) }, { itemId: bun, counted: stockOf(bun) }] })
+    const usage = runReport({ id: 'item_usage', from: day1, to: day3 })
+    const row = usage.rows.find((r) => r['name'] === 'Oil')!
+    check('extra oil: 1.5 L at 500', row['extra'] === Q(1.5) && row['cost'] === R(750), row)
+    check('really used = start + bought - left', (row['opening'] as number) + (row['bought'] as number) - (row['actual'] as number) === stockOf(oil) && row['left'] === stockOf(oil), row)
+    check('counted and matching', usage.rows.find((r) => r['name'] === 'Bun')!['extra'] === 0)
+    check('not counted', usage.rows.find((r) => r['name'] === 'Fillet')!['extra'] === null)
+    check('extra cost comes off the profit', pl('Wastage & stock adjustments') === -R(750) && usage.totals!['cost'] === R(750))
+
+    // Every rupee spent on stock is in the cost of sales, in wastage, or still in stock.
+    const spent = runReport({ id: 'purchases', from: day1, to: day3 }).totals!['total'] as number
+    const inStock = stockLevels().reduce((s, r) => s + r.value, 0)
+    const used = -(pl('Less: cost of items sold') ?? 0)
+    // (one box was sold at its typed price of 15 before any was bought: it is outside the purchases)
+    check('money spent = cost sold + wastage + stock left', Math.abs(spent - (used + R(750) + inStock)) <= R(18), { spent, used, inStock })
+    saveExpense(me, { date: day3, categoryId: (db.prepare("SELECT id FROM categories WHERE name = 'Gas'").get() as { id: number }).id, amount: R(100), paidTo: '', payments: [{ accountId: cash, amount: R(100) }], note: '' })
+    check('net profit by hand', pl('Net profit') === R(380 * 3 + 250 * 2 + 200 * 3 + 60 * 4 + 100 * 2) - R(370 + 190 + 132 + 270 + 20 + 15 + 18) - R(750) - R(100), pl('Net profit'))
+
+    // Counted since: a recipe added later does not charge twice.
+    const s4 = dish('Late', 50, [])
+    const ls = sell(day3, s4, 2)
+    const o3 = stockOf(oil)
+    saveItem(me, { ...getItem(s4), recipe: [{ itemId: oil, qty: Q(0.1) }] })
+    check('already counted, so not taken again', stockOf(oil) === o3 && cost(ls.id) === 0)
+
+    // The canteen's menu.
+    check('menu is offered', starterMenu(me).offered)
+    const n = addStarterMenu(me)
+    check('menu added', n === 29 + 14, n)
+    check('menu is not added twice', addStarterMenu(me) === 0 && !starterMenu(me).offered)
+    const zb = listItems().find((i) => i.name === 'Crispy Zinger Burger')!
+    check('menu prices', zb.salePrice === R(380) && listItems().find((i) => i.name === 'Loaded Fries')!.salePrice === R(400))
+    check('no guessed costs in real use', zb.unitCost === 0 && zb.missingCosts.length === 7, zb.missingCosts)
+    check('item without a price is not on the counter', listItems().find((i) => i.name === 'Chicken Cheese Box Patty')!.showOnCounter === false)
+    setCurrentUser(null)
+    closeDatabase()
+  }
+
   // ------------------------------------------------------------ full demo data
   openDatabase(join(dir, 'demo.db'))
   seedDefaults()
@@ -284,6 +407,19 @@ try {
   const demo = dashboard()
   check('demo data loads', demo.last7.some((d) => d.sales > 0), demo.last7)
   for (const r of REPORTS) runReport({ id: r.id, from: '2000-01-01', to: today })
+  {
+    // In a month of demo trading too: opening stock + purchases = cost of sales + wastage + what is left.
+    const d = getDb()
+    const val = (sql: string) => (d.prepare(sql).get() as { v: number }).v
+    const inn = val('SELECT SUM(qty * unit_cost / 1000.0) AS v FROM stock_movements WHERE unit_cost IS NOT NULL')
+    const sold = val('SELECT SUM(l.cost) AS v FROM sale_lines l JOIN sales s ON s.id = l.sale_id WHERE s.voided_at IS NULL')
+    const lost = -val("SELECT SUM(value) AS v FROM adjustments WHERE voided_at IS NULL AND reason <> 'opening'")
+    const left = stockLevels(true).reduce((s, r) => s + (r.qty * r.avgCost) / 1000, 0)
+    console.log(`  demo stock: in ${Math.round(inn / 100)}, sold ${Math.round(sold / 100)}, lost ${Math.round(lost / 100)}, left ${Math.round(left / 100)}, gap ${((inn - sold - lost - left) / 100).toFixed(2)}; menu ${listItems().filter((i) => i.kind === 'dish').map((i) => `${i.name} ${i.unitCost / 100}`).join(', ')}`)
+    check('demo: stock money adds up', Math.abs(inn - sold - lost - left) < inn * 0.005, { inn, sold, lost, left })
+    check('demo: no sale without a cost', runReport({ id: 'profit_loss', from: '2000-01-01', to: today }).notes!.every((n) => n.tone === 'info'))
+    check('demo: profitable', dashboard().last7.every((x) => x.profit > 0))
+  }
   check('demo accounts stay above zero', listAccounts().every((a) => a.balance >= 0), listAccounts())
   closeDatabase()
 

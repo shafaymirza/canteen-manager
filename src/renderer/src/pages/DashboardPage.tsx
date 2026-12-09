@@ -19,6 +19,13 @@ export function DashboardPage({ go }: { go: (p: PageId) => void }) {
       <ErrorBox message={error} />
       {d && (
         <div className="space-y-6">
+          {d.costProblems > 0 && (
+            <div className="flex items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+              <AlertTriangle size={18} className="shrink-0" />
+              <span className="flex-1"><b>The profit shown is too high.</b> {d.costProblems} item{d.costProblems === 1 ? '' : 's'} sold this month {d.costProblems === 1 ? 'has' : 'have'} no complete cost yet.</span>
+              {can(user, 'items.manage') && <Button variant="secondary" className="py-1.5" onClick={() => go('items')}>Fix it</Button>}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <Stat label="Sales today" value={formatRs(d.salesToday)} hint={`${d.billsToday} bills`} tone="brand" icon={<Receipt size={13} />} />
             <Stat label="Profit today" value={formatRs(d.profitToday)} hint="Sales minus cost of items" tone={d.profitToday >= 0 ? 'green' : 'red'} icon={<TrendingUp size={13} />} />

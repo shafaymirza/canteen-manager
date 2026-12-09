@@ -39,6 +39,11 @@ Every product is an **item** with a *kind*:
 
 - Each item has: name, kind, category, unit (kg, litre, piece, dozen, packet…), sale price,
   reorder level (low-stock alert), active flag, optional short code / colour for the counter.
+- A recipe may make several servings (`recipe_yield`). A **kitchen batch** (`is_prep`) is an unsold dish used in other recipes;
+  it holds no stock, so selling takes the raw ingredients all the way down (`services/recipes.ts`).
+- Costs are replayed from the movements (`recomputeCost`): a late or corrected purchase price also corrects the sales it affects,
+  and a recipe added late is applied to past uncosted sales, unless that ingredient has been counted since.
+- A buying price typed on the item (`start_cost`) is used until the first purchase.
 - A **dish** has a recipe: list of ingredients/ready items with quantity per serving
   (e.g. Tea = 0.150 litre milk + 0.010 kg tea leaves + 0.015 kg sugar). Recipes are editable.
 - **Cost**: each stocked item keeps a *moving average cost*, recalculated from its movements.

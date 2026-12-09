@@ -87,14 +87,49 @@ export function runE2E(win: BrowserWindow, outDir: string, firstRun: boolean): v
     check('setup signs in', await hasText('First Run Canteen'), await alerts())
     await everyPage()
     // A brand-new owner: add an item, a bank, opening stock, and sell it.
-    await nav('Items & menu'); await click('Add item'); await click('Ready item'); await fill('Name', 'Cola'); await fill('Unit', 'Bottle'); await fill('Sale price', '100'); await click('Save item')
-    await shot('40-first-item')
+    await nav('Items & menu'); await shot('40-menu-offer'); await click('Add my menu'); await wait(800); await shot('40-menu-added')
+    check('menu added in one click', count('items') === 43, count('items'))
+    await click('Add menu item'); await click('We buy it ready'); await fill('Name', 'Cola'); await fill('Measured in', 'Bottle'); await fill('Sale price', '100'); await shot('40-ready-item'); await click('Save item')
+    check('ready item saved', count('items') === 44, await alerts())
+    // type the buying prices straight into the list
+    await click('Buying prices', '[role=tab]')
+    const price = async (name: string, rs: string) => {
+      await js(`(() => { const i = [...document.querySelectorAll('tr')].find(r => r.textContent.startsWith(${JSON.stringify(name)})).querySelector('input'); i.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(rs)}); i.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+      await wait(120); await js(`document.activeElement.blur()`); await wait(500)
+    }
+    for (const [n, p] of [['Burger bun', '30'], ['Frozen zinger fillet', '130'], ['Cheese slice', '25'], ['Mixed vegetables', '100'], ['Mayonnaise', '400'], ['Cooking oil', '600'], ['Burger box', '15']]) await price(n, p)
+    await shot('40-buying-prices')
+    await click('Menu (what', '[role=tab]'); await wait(300)
+    const zinger = await js<string>(`[...document.querySelectorAll('tr')].find(r => r.textContent.includes('Crispy Zinger')).textContent`)
+    // 30 + 130 + 25 + 30 g x 100 + 25 g x 400 + 50 ml x 600 + 15 = 243
+    check('zinger cost worked out from the typed prices', /Rs 243/.test(zinger) && /Rs 137/.test(zinger), zinger)
+    await js(`[...document.querySelectorAll('tr')].find(r => r.textContent.includes('Crispy Zinger')).click()`); await wait(600); await shot('40-recipe')
+    // change the oil from 50 to 60 ml
+    await js(`(() => { const rows = [...document.querySelectorAll('[role=dialog] select')].filter(s => s.selectedOptions[0]?.text.startsWith('Cooking oil')); const i = rows[0].parentElement.querySelector('input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '60'); i.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await wait(300); check('profit updates while typing', await hasText('Rs 249'))
+    await click('Not in the list'); await fill('Name', 'Pickle'); await fill('Pay (Rs)', '500'); await fill('For how many', '5'); await shot('40-new-ingredient'); await click('Save item'); await wait(700)
+    await js(`(() => { const i = [...document.querySelectorAll('[role=dialog] input[placeholder="How much"]')].pop(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '10'); i.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await wait(300); check('new ingredient costs 10 g x 100 = Rs 1', await hasText('Rs 250'))
+    await click('Save item'); await wait(700)
+    // a new dish cooked by the pot
+    await click('Add menu item'); await fill('Name', 'Pot soup'); await fill('Sale price', '50'); await fill('This recipe makes', '10'); await click('Add ingredient')
+    await js(`(() => { const s = document.querySelector('[role=dialog] select[class*=min-w]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, [...s.options].find(o => o.text.startsWith('Cooking oil')).value); s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await wait(300)
+    await js(`(() => { const i = document.querySelector('[role=dialog] input[placeholder="How much"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '500'); i.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await wait(300); await shot('40-pot'); check('pot of 10: 500 ml x 600 / 10 = Rs 30 each', await hasText('Rs 20 (40.0%)')); await click('Save item'); await wait(600)
+    check('dish saved', count('items') === 46, [count('items'), await alerts()])
+    // the batch tab, and a sale with a missing cost
+    await click('Kitchen batches', '[role=tab]'); await shot('40-batches')
+    await nav('New sale'); await wait(600); await tile('Loaded Fries'); await click('Save, no print'); await wait(600)
+    await nav('Dashboard'); await wait(500); check('dashboard warns about profit', await hasText('The profit shown is too high')); await shot('40-dashboard-warning')
+    await nav('Reports'); await click('Profit & loss', 'main aside button', 'document'); await wait(400); check('profit report says what is missing', await hasText('Loaded Fries')); await shot('40-profit-warning')
+
     await nav('Cash & banks'); await click('Add bank'); await fill('Bank name', 'Meezan Bank'); await fill('Opening balance', '5000'); await click('Save')
     check('first bank saved', bal('Meezan Bank') === 500000)
     await nav('Stock'); await click('Opening stock', '[role=tab]'); await click('Add opening stock'); await fill('Item', 'Cola'); await fill('Quantity', '10'); await fill('Cost per unit', '70'); await click('Save')
     await nav('New sale'); await wait(500); await tile('Cola'); await click('Save, no print')
     await wait(500)
-    check('first sale saved in cash', count('sales') === 1 && bal('Cash') === 10000)
+    check('first sale saved in cash', count('sales') === 2 && bal('Cash') === 50000)
     await shot('41-first-sale')
     await nav('Dashboard'); await shot('42-first-dashboard')
   }
@@ -201,6 +236,8 @@ export function runE2E(win: BrowserWindow, outDir: string, firstRun: boolean): v
 
     await nav('Cash & banks'); await wait(400); await click('Statement'); await shot('43-cash-statement'); await close()
     await nav('Reports'); await click('Sales by cash', 'main aside button', 'document'); await shot('44-sales-by-payment')
+    await click('Expected vs actual', 'main aside button', 'document'); await shot('48-usage')
+    await click('Profit & loss', 'main aside button', 'document'); await shot('49-profit')
     await click('Cash & bank summary', 'main aside button', 'document'); await shot('45-accounts-summary')
     await click('Daily sales', 'main aside button', 'document'); await shot('46-daily-sales')
     await click('Sales by item', 'main aside button', 'document'); await shot('47-sales-by-item')

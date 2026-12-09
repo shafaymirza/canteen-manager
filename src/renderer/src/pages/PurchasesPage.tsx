@@ -3,7 +3,7 @@ import { Ban, Pencil, Plus, Trash2 } from 'lucide-react'
 import { paymentLabel, type AccountOption, type Purchase } from '@shared/api'
 import { api } from '../lib/api'
 import { useAction, useLoad } from '../lib/hooks'
-import { formatDay, formatQty, formatRs, today } from '../lib/numbers'
+import { formatDay, formatQty, formatRs, today, parseRs, rsText } from '../lib/numbers'
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, PageHeader, Select, Td, Th } from '../components/ui'
 import { DateRangeFilter, Empty, lastDays, Stat, VoidDialog } from '../components/common'
 import { ItemSelect, MoneyInput, QtyInput } from '../components/pickers'
@@ -68,7 +68,17 @@ export function PurchasesPage() {
   )
 }
 
-type Line = { itemId: number | null; qty: number | null; unitCost: number | null }
+type Line = { itemId: number | null; qty: number | null; unitCost: number | null; total?: number }
+const amountOf = (l: Line) => l.total ?? Math.round(((l.qty ?? 0) * (l.unitCost ?? 0)) / 1000)
+
+/** The line total. Typing it works out the price per unit: "16 L tin, Rs 8,000". */
+function TotalBox({ line, onChange }: { line: Line; onChange: (total: number) => void }) {
+  const value = amountOf(line)
+  const [text, setText] = useState<string | null>(null)
+  return <Input value={text ?? rsText(value, true)} inputMode="decimal" placeholder="0" className="text-right" disabled={!line.qty} aria-label="Total"
+    onFocus={() => setText(rsText(value, true))} onBlur={() => setText(null)}
+    onChange={(e) => { setText(e.target.value); const v = parseRs(e.target.value); if (v !== null) onChange(v) }} />
+}
 
 function PurchaseDialog({ purchase, accounts, onClose, onSaved }: { purchase: Purchase | null; accounts: AccountOption[]; onClose: () => void; onSaved: () => void }) {
   const items = useLoad(() => api('items.list', { includeInactive: !!purchase }), [])
@@ -77,13 +87,13 @@ function PurchaseDialog({ purchase, accounts, onClose, onSaved }: { purchase: Pu
   const [supplierId, setSupplierId] = useState<number | null>(purchase?.supplierId ?? null)
   const [billNo, setBillNo] = useState(purchase?.billNo ?? '')
   const [note, setNote] = useState(purchase?.note ?? '')
-  const [lines, setLines] = useState<Line[]>(purchase?.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, unitCost: l.unitCost })) ?? [{ itemId: null, qty: null, unitCost: null }])
+  const [lines, setLines] = useState<Line[]>(purchase?.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, unitCost: l.unitCost, total: l.amount })) ?? [{ itemId: null, qty: null, unitCost: null }])
   const [paid, setPaid] = useState<number | null>(purchase?.paid ?? null)
   const [paidFull, setPaidFull] = useState(purchase ? purchase.paid === purchase.total : true)
   const [pay, setPay] = useState(purchase ? payFrom(purchase.payments, 0, accounts) : newPay())
   const { busy, error, setError, run, duplicate } = useAction()
   const stocked = (items.data ?? []).filter((i) => i.kind !== 'dish')
-  const total = lines.reduce((s, l) => s + Math.round(((l.qty ?? 0) * (l.unitCost ?? 0)) / 1000), 0)
+  const total = lines.reduce((s, l) => s + amountOf(l), 0)
   const paidNow = paidFull || !supplierId ? total : paid ?? 0
   const setLine = (i: number, patch: Partial<Line>) => setLines(lines.map((l, k) => (k === i ? { ...l, ...patch } : l)))
 
@@ -103,7 +113,7 @@ function PurchaseDialog({ purchase, accounts, onClose, onSaved }: { purchase: Pu
     if (new Set(used.map((l) => l.itemId)).size < used.length) return setError('The same item is on two lines. Put it on one line.')
     if (!paidFull && supplierId && (paid ?? 0) > total) return setError('Paid now is more than the total')
     void run(async () => {
-      await api('purchases.save', { id: purchase?.id, date, supplierId, billNo, note, payments: payParts(pay, paidNow, accounts), allowDuplicate: duplicate, lines: used.map((l) => ({ itemId: l.itemId!, qty: l.qty!, unitCost: l.unitCost! })) })
+      await api('purchases.save', { id: purchase?.id, date, supplierId, billNo, note, payments: payParts(pay, paidNow, accounts), allowDuplicate: duplicate, lines: used.map((l) => ({ itemId: l.itemId!, qty: l.qty!, unitCost: l.unitCost!, amount: l.total })) })
       onSaved()
     })
   }
@@ -124,16 +134,16 @@ function PurchaseDialog({ purchase, accounts, onClose, onSaved }: { purchase: Pu
         </div>
         <div className="rounded-lg border border-stone-200">
           <table className="w-full">
-            <thead className="bg-stone-50"><tr><Th>Item</Th><Th className="w-32">Quantity</Th><Th className="w-36">Cost per unit (Rs)</Th><Th className="w-32 text-right">Amount</Th><Th className="w-10" /></tr></thead>
+            <thead className="bg-stone-50"><tr><Th>Item</Th><Th className="w-32">Quantity</Th><Th className="w-36">Cost per unit (Rs)</Th><Th className="w-36">or Total (Rs)</Th><Th className="w-10" /></tr></thead>
             <tbody>
               {lines.map((l, i) => {
                 const it = stocked.find((x) => x.id === l.itemId)
                 return (
                   <tr key={i}>
                     <Td className="py-1.5"><ItemSelect items={stocked.filter((x) => (x.isActive || x.id === l.itemId) && !lines.some((o, k) => k !== i && o.itemId === x.id))} value={l.itemId} onChange={(id) => void pickItem(i, id)} /></Td>
-                    <Td className="py-1.5"><div className="flex items-center gap-1"><QtyInput value={l.qty} onChange={(q) => setLine(i, { qty: q })} allowDecimal={it?.unitAllowDecimal ?? true} /><span className="text-xs text-stone-500">{it?.unitShort}</span></div></Td>
-                    <Td className="py-1.5"><MoneyInput value={l.unitCost} onChange={(c) => setLine(i, { unitCost: c })} /></Td>
-                    <Td className="py-1.5 text-right tabular-nums">{formatRs(Math.round(((l.qty ?? 0) * (l.unitCost ?? 0)) / 1000))}</Td>
+                    <Td className="py-1.5"><div className="flex items-center gap-1"><QtyInput value={l.qty} onChange={(q) => setLine(i, { qty: q, total: undefined })} allowDecimal={it?.unitAllowDecimal ?? true} /><span className="text-xs text-stone-500">{it?.unitShort}</span></div></Td>
+                    <Td className="py-1.5"><MoneyInput value={l.unitCost} onChange={(c) => setLine(i, { unitCost: c, total: undefined })} /></Td>
+                    <Td className="py-1.5"><TotalBox line={l} onChange={(t) => l.qty && setLine(i, { total: t, unitCost: Math.round((t * 1000) / l.qty) })} /></Td>
                     <Td className="py-1.5"><button type="button" aria-label="Remove line" className="text-stone-400 hover:text-red-600" onClick={() => setLines(lines.filter((_, k) => k !== i))}><Trash2 size={15} /></button></Td>
                   </tr>
                 )
